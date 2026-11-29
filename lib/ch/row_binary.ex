@@ -475,7 +475,10 @@ defmodule Ch.RowBinary do
       _ when is_float(value) -> [0x0E | encode(:f64, value)]
       %Date{} -> [0x0F | encode(:date, value)]
       %NaiveDateTime{} -> [0x11 | encode(:datetime, value)]
-      [] -> [0x1E, 0x00]
+      # A Dynamic value is <type descriptor><value>. `0x1E 0x00` is the
+      # Array(Nothing) descriptor; the trailing `0` is the varint array length
+      # for an empty array, which the wire format still requires.
+      [] -> [0x1E, 0x00, 0]
     end
   end
 
