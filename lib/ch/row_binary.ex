@@ -720,7 +720,6 @@ defmodule Ch.RowBinary do
       [["1+1"], ["UInt8"], [2]]
 
   """
-  @doc since: "0.9.4"
   def decode_names_and_types_and_rows(row_binary_with_names_and_types) do
     case decode_header(row_binary_with_names_and_types) do
       {:ok, names, types, rest} -> [names, types | decode_rows(rest, types)]
