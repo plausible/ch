@@ -587,10 +587,10 @@ defmodule Ch.RowBinaryTest do
         assert decode_header(chunk) == :more
       end
 
-      assert {:ok, ["col1", "col2", "col3"], types = [:u8, :string, :u64], rest} =
+      assert {:ok, ["col1", "col2", "col3"], types = ["UInt8", "String", "UInt64"], rest} =
                decode_header(header <> rows)
 
-      assert {rows, "", nil} = decode_rows_continue(rest, types, nil)
+      assert {rows, "", nil} = decode_rows_continue(rest, decoding_types(types), nil)
       assert rows == [[1, "a", 100], [2, "b", 101]]
     end
   end

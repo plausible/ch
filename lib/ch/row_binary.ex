@@ -618,7 +618,7 @@ defmodule Ch.RowBinary do
 
   @doc false
   @spec decode_header(binary()) ::
-          {:ok, names :: [String.t()], types :: [term], rest :: binary} | :more
+          {:ok, names :: [String.t()], types :: [String.t()], rest :: binary} | :more
   def decode_header(row_binary_with_names_and_types)
 
   for {pattern, value} <- varints do
@@ -651,7 +651,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_types(<<rest::bytes>>, 0, types, names) do
-    {:ok, names, decoding_types_reverse(types), rest}
+    {:ok, names, :lists.reverse(types), rest}
   end
 
   for {pattern, value} <- varints do
@@ -696,11 +696,16 @@ defmodule Ch.RowBinary do
       [["1+1"], [2]]
 
   """
-  def decode_names_and_rows(row_binary_with_names_and_types)
+  def decode_names_and_rows(row_binary_with_names_and_types) do
+    [names, _types | rows] = decode_names_and_types_and_rows(row_binary_with_names_and_types)
+    [names | rows]
+  end
 
-  for {pattern, value} <- varints do
-    def decode_names_and_rows(<<unquote(pattern), rest::bytes>>) do
-      decode_names(rest, unquote(value), unquote(value), _acc = [])
+  @doc false
+  def decode_names_and_types_and_rows(row_binary_with_names_and_types) do
+    case decode_header(row_binary_with_names_and_types) do
+      {:ok, names, types, rest} -> [names, types | decode_rows(rest, types)]
+      :more -> raise ArgumentError, "incomplete RowBinaryWithNamesAndTypes header"
     end
   end
 
@@ -846,21 +851,6 @@ defmodule Ch.RowBinary do
   for {pattern, value} <- varints do
     defp skip_names(<<unquote(pattern), _::size(unquote(value))-bytes, rest::bytes>>, left, count) do
       skip_names(rest, left - 1, count)
-    end
-  end
-
-  defp decode_names(<<rest::bytes>>, 0, count, names) do
-    [:lists.reverse(names) | decode_types(rest, count, _acc = [])]
-  end
-
-  for {pattern, value} <- varints do
-    defp decode_names(
-           <<unquote(pattern), name::size(unquote(value))-bytes, rest::bytes>>,
-           left,
-           count,
-           acc
-         ) do
-      decode_names(rest, left - 1, count, [name | acc])
     end
   end
 
