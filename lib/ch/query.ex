@@ -142,7 +142,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     {_query_params = [], headers(opts), body}
   end
 
-  def encode(%Query{command: :insert, statement: statement}, params, opts) do
+  def encode(%Query{command: :insert, statement: statement} = query, params, opts) do
     cond do
       names = Keyword.get(opts, :names) ->
         types = Keyword.fetch!(opts, :types)
@@ -155,32 +155,44 @@ defimpl DBConnection.Query, for: Ch.Query do
         data = RowBinary.encode_rows(params, types)
         {_query_params = [], headers(opts), [statement, ?\n | data]}
 
+      # INSERT ... SELECT with parameters
+      multipart?(query, params) ->
+        {content_type, body} = multipart(statement, params)
+        {_no_query_params = [], [content_type | headers(opts)], body}
+
       true ->
         {query_params(params), headers(opts), statement}
     end
   end
 
-  def encode(%Query{multipart: true, statement: statement}, params, opts) do
+  def encode(%Query{statement: statement} = query, params, opts) do
     types = Keyword.get(opts, :types)
     default_format = if types, do: "RowBinary", else: "RowBinaryWithNamesAndTypes"
     format = Keyword.get(opts, :format) || default_format
+    headers = [{"x-clickhouse-format", format} | headers(opts)]
 
+    # Without parameters the form would only hold the statement, which
+    # ClickHouse caps at `http_max_field_value_size` there but not in the body.
+    if multipart?(query, params) do
+      {content_type, body} = multipart(statement, params)
+      {_no_query_params = [], [content_type | headers], body}
+    else
+      {query_params(params), headers, statement}
+    end
+  end
+
+  defp multipart?(%Query{multipart: multipart}, params) do
+    multipart and params != [] and params != %{}
+  end
+
+  defp multipart(statement, params) do
     boundary = "ChFormBoundary" <> Base.url_encode64(:crypto.strong_rand_bytes(24))
-    content_type = "multipart/form-data; boundary=\"#{boundary}\""
     enc_boundary = "--#{boundary}\r\n"
     multipart = multipart_params(params, enc_boundary)
     multipart = add_multipart_part(multipart, "query", statement, enc_boundary)
-    multipart = [multipart | "--#{boundary}--\r\n"]
 
-    {_no_query_params = [],
-     [{"x-clickhouse-format", format}, {"content-type", content_type} | headers(opts)], multipart}
-  end
-
-  def encode(%Query{statement: statement}, params, opts) do
-    types = Keyword.get(opts, :types)
-    default_format = if types, do: "RowBinary", else: "RowBinaryWithNamesAndTypes"
-    format = Keyword.get(opts, :format) || default_format
-    {query_params(params), [{"x-clickhouse-format", format} | headers(opts)], statement}
+    {{"content-type", "multipart/form-data; boundary=\"#{boundary}\""},
+     [multipart | "--#{boundary}--\r\n"]}
   end
 
   defp multipart_params(params, boundary) when is_map(params) do

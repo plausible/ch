@@ -50,6 +50,31 @@ defmodule Ch.QueryTest do
     end
   end
 
+  describe "multipart encode" do
+    test "sends the parameters of an insert-select in the body" do
+      statement = "insert into t select {a:String}"
+      query = Query.build(statement, multipart: true)
+
+      assert {[], headers, body} = DBConnection.Query.encode(query, %{"a" => "x"}, [])
+
+      assert {"content-type", "multipart/form-data" <> _} =
+               List.keyfind(headers, "content-type", 0)
+
+      assert IO.iodata_to_binary(body) =~ ~s(name="param_a"\r\n\r\nx\r\n)
+      assert IO.iodata_to_binary(body) =~ ~s(name="query"\r\n\r\n#{statement}\r\n)
+    end
+
+    test "keeps a statement without parameters as the plain body" do
+      statement = "select 1"
+
+      assert {[], _headers, ^statement} =
+               DBConnection.Query.encode(Query.build(statement, multipart: true), [], [])
+
+      assert {[], _headers, ^statement} =
+               DBConnection.Query.encode(Query.build(statement, multipart: true), %{}, [])
+    end
+  end
+
   # adapted from https://github.com/elixir-ecto/postgrex/blob/master/test/query_test.exs
   describe "query" do
     setup do
