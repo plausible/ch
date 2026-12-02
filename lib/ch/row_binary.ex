@@ -651,7 +651,9 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_types(<<rest::bytes>>, 0, types, names) do
-    {:ok, names, :lists.reverse(types), rest}
+    # A retained type name should not keep the response body alive.
+    types = Enum.reduce(types, [], fn type, acc -> [:binary.copy(type) | acc] end)
+    {:ok, names, types, rest}
   end
 
   for {pattern, value} <- varints do

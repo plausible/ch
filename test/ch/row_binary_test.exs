@@ -593,6 +593,21 @@ defmodule Ch.RowBinaryTest do
       assert {rows, "", nil} = decode_rows_continue(rest, decoding_types(types), nil)
       assert rows == [[1, "a", 100], [2, "b", 101]]
     end
+
+    test "long type names do not retain the row payload" do
+      type =
+        "Tuple(customer_account_internal_identifier UInt64, authorization_code_internal_identifier UInt32)"
+
+      header = encode_names_and_types(["entry"], [type])
+      row = IO.iodata_to_binary(encode_row([{1, 2}], [type]))
+      rows = :binary.copy(row, 10_000)
+
+      assert {:ok, ["entry"], [decoded_type], ^rows} =
+               decode_header(IO.iodata_to_binary([header, rows]))
+
+      assert decoded_type == type
+      assert :binary.referenced_byte_size(decoded_type) == byte_size(decoded_type)
+    end
   end
 
   describe "decode_rows_continue/3 (byte-by-byte)" do
