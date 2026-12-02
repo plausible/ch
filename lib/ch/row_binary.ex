@@ -716,11 +716,8 @@ defmodule Ch.RowBinary do
 
   Example:
 
-      iex> [_names, _types | rows] =
-      ...>   decode_names_and_types_and_rows(<<1, 3, "1+1"::bytes, 5, "UInt8"::bytes, 2>>)
+      iex> decode_names_and_types_and_rows(<<1, 3, "1+1"::bytes, 5, "UInt8"::bytes, 2>>)
       [["1+1"], ["UInt8"], [2]]
-      iex> rows
-      [[2]]
 
   """
   def decode_names_and_types_and_rows(row_binary_with_names_and_types) do
