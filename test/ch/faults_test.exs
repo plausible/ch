@@ -330,33 +330,63 @@ defmodule Ch.FaultsTest do
       assert {"x-proxy-id", "test-proxy"} in headers
     end
 
-    test "returns a query error after a response timeout", %{
+    test "returns a query error when the checkout times out during a response", %{
       port: port,
       listen: listen,
       clickhouse: clickhouse,
       query_options: query_options
     } do
-      capture_async_log(fn ->
-        {:ok, conn} = Ch.start_link(port: port, timeout: 100)
+      log =
+        capture_async_log(fn ->
+          conn = start_supervised!({Ch, port: port})
+          {:ok, mint} = :gen_tcp.accept(listen, 5_000)
 
-        # connect
-        {:ok, mint} = :gen_tcp.accept(listen)
+          # handshake
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
-        # handshake
-        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-        :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+          select =
+            Task.async(fn ->
+              Ch.query(conn, "select 1 + 1", [], [timeout: 500] ++ query_options)
+            end)
 
-        select =
-          Task.async(fn ->
-            Ch.query(conn, "select 1 + 1", [], query_options)
-          end)
+          # Forward only the beginning of the query response.
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+          :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
 
-        # failed select 1 + 1
-        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-        :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
+          assert {:error, %Mint.TransportError{reason: :closed}} = Task.await(select)
+          assert_receive {:tcp_closed, ^mint}
+        end)
 
-        assert {:error, %Mint.TransportError{reason: :timeout}} = Task.await(select)
-      end)
+      assert log =~ "it queued and checked out the connection for longer than"
+    end
+
+    test "uses the checkout timeout for queries on a checked-out connection", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, timeout: 250})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      select =
+        Task.async(fn ->
+          DBConnection.run(
+            conn,
+            fn conn -> Ch.query(conn, "select 1 + 1", [], query_options) end,
+            timeout: 5_000
+          )
+        end)
+
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      response = intercept_packets(clickhouse)
+
+      # Hold the query response past the pool's handshake and ping timeout.
+      refute_receive {:tcp_closed, ^mint}, 500
+      :ok = :gen_tcp.send(mint, response)
+
+      assert {:ok, %Result{rows: [[2]]}} = Task.await(select)
     end
 
     test "returns a query error after a closed response", ctx do
@@ -637,12 +667,10 @@ defmodule Ch.FaultsTest do
   end
 
   describe "stream" do
-    test "returns the transport error when declaration times out", ctx do
+    test "returns the transport error when the checkout times out during declaration", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
       conn = start_supervised!({Ch, port: port})
       {:ok, mint} = :gen_tcp.accept(listen, 5_000)
-      opts = Keyword.put(query_options, :timeout, 200)
-
       :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
       :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
@@ -650,14 +678,16 @@ defmodule Ch.FaultsTest do
         stream =
           Task.async(fn ->
             assert_raise Mint.TransportError, fn ->
-              DBConnection.run(conn, fn conn ->
-                conn |> Ch.stream("SELECT 1", [], opts) |> Enum.to_list()
-              end)
+              DBConnection.run(
+                conn,
+                fn conn -> conn |> Ch.stream("SELECT 1", [], query_options) |> Enum.to_list() end,
+                timeout: 500
+              )
             end
           end)
 
         _request = intercept_packets(mint)
-        assert %Mint.TransportError{reason: :timeout} = Task.await(stream)
+        assert %Mint.TransportError{reason: :closed} = Task.await(stream)
       end)
     end
 
