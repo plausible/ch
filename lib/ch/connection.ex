@@ -124,8 +124,7 @@ defmodule Ch.Connection do
     headers = headers(conn, extra_headers, opts)
     timeout = timeout(conn, opts)
 
-    with {:ok, conn} <- ensure_connected(conn),
-         {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
+    with {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
          {:ok, conn, columns, types, headers, reader} <- recv_declare(conn, decode, timeout) do
       result = %Result{
         command: command,
@@ -140,8 +139,7 @@ defmodule Ch.Connection do
       {:ok, query, result, {conn, reader}}
     else
       {:error, _reason, _conn} = client_error -> client_error
-      {:disconnect, _reason, _conn} = disconnect -> disconnect
-      {:disconnect_and_retry, reason, conn} -> {:disconnect, reason, conn}
+      {:disconnect, reason, conn} -> {:disconnect_and_retry, reason, conn}
     end
   end
 
@@ -277,40 +275,7 @@ defmodule Ch.Connection do
   end
 
   @impl true
-  def handle_execute(query, {:stream, ref, _body} = params, opts, conn)
-      when is_reference(ref) do
-    execute(query, params, opts, conn)
-  end
-
-  def handle_execute(query, params, opts, conn) do
-    with {:ok, conn} <- ensure_connected(conn) do
-      execute(query, params, opts, conn)
-    end
-  end
-
-  defp ensure_connected(conn) do
-    if HTTP.open?(conn) do
-      # Mint 1.11 keeps a healthy connection open when this nonblocking probe times out.
-      # Mint PR: https://github.com/elixir-mint/mint/pull/486
-      # Ch discussion: https://github.com/plausible/ch/pull/304
-      case HTTP.recv(conn, 0, 0) do
-        {:error, conn, %Mint.TransportError{reason: :timeout}, []} ->
-          {:ok, conn}
-
-        {:error, conn, reason, _responses} ->
-          {:disconnect_and_retry, reason, conn}
-
-        {:ok, conn, _responses} ->
-          reason = Error.exception("unexpected HTTP response before sending a request")
-          {:disconnect_and_retry, reason, conn}
-      end
-    else
-      reason = Mint.HTTPError.exception(reason: :closed, module: HTTP)
-      {:disconnect_and_retry, reason, conn}
-    end
-  end
-
-  defp execute(%Query{} = query, {:stream, params}, opts, conn) do
+  def handle_execute(%Query{} = query, {:stream, params}, opts, conn) do
     {query_params, extra_headers, body} = params
 
     path = path(conn, query_params, opts)
@@ -319,12 +284,12 @@ defmodule Ch.Connection do
     with {:ok, conn, ref} <- send_request(conn, "POST", path, headers, :stream) do
       case HTTP.stream_request_body(conn, ref, body) do
         {:ok, conn} -> {:ok, query, ref, conn}
-        {:error, conn, reason} -> {:disconnect, reason, conn}
+        {:error, conn, reason} -> {:disconnect_and_retry, reason, conn}
       end
     end
   end
 
-  defp execute(%Query{} = query, {:stream, ref, body}, opts, conn) do
+  def handle_execute(%Query{} = query, {:stream, ref, body}, opts, conn) do
     case HTTP.stream_request_body(conn, ref, body) do
       {:ok, conn} ->
         case body do
@@ -338,11 +303,11 @@ defmodule Ch.Connection do
         end
 
       {:error, conn, reason} ->
-        {:disconnect, reason, conn}
+        {:disconnect_and_retry, reason, conn}
     end
   end
 
-  defp execute(%Query{command: :insert} = query, params, opts, conn) do
+  def handle_execute(%Query{command: :insert} = query, params, opts, conn) do
     {query_params, extra_headers, body} = params
 
     path = path(conn, query_params, opts)
@@ -358,11 +323,11 @@ defmodule Ch.Connection do
     case result do
       {:ok, conn, responses} -> {:ok, query, responses, conn}
       {:error, _reason, _conn} = client_error -> client_error
-      {:disconnect, _reason, _conn} = disconnect -> disconnect
+      {:disconnect, reason, conn} -> {:disconnect_and_retry, reason, conn}
     end
   end
 
-  defp execute(query, params, opts, conn) do
+  def handle_execute(query, params, opts, conn) do
     {query_params, extra_headers, body} = params
 
     path = path(conn, query_params, opts)
@@ -371,7 +336,7 @@ defmodule Ch.Connection do
     case request(conn, "POST", path, headers, body, opts) do
       {:ok, conn, responses} -> {:ok, query, responses, conn}
       {:error, _reason, _conn} = client_error -> client_error
-      {:disconnect, _reason, _conn} = disconnect -> disconnect
+      {:disconnect, reason, conn} -> {:disconnect_and_retry, reason, conn}
     end
   end
 
