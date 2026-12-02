@@ -329,24 +329,15 @@ defmodule Ch.EctoTypeTest do
     assert {:ok, ~D[2001-01-01]} = Ecto.Type.load(type, ~D[2001-01-01])
   end
 
-  test "casting a non-UTC DateTime to date and datetime types" do
+  test "casting a non-UTC DateTime preserves local date and time for timezone-less types" do
     utc = ~U[2026-01-01 17:30:00.123456Z]
     datetime = DateTime.shift_zone!(utc, "Asia/Taipei")
-    ecto_version = :ecto |> Application.spec(:vsn) |> to_string()
-
-    # Ecto 3.14.2 introduced UTC normalization for these casts. Ecto 3.15 reverted it.
-    {expected_date, expected_datetime} =
-      if Version.match?(ecto_version, ">= 3.14.2 and < 3.15.0") do
-        {~D[2026-01-01], ~N[2026-01-01 17:30:00.123456]}
-      else
-        {~D[2026-01-02], ~N[2026-01-02 01:30:00.123456]}
-      end
 
     for {name, expected} <- [
-          {"Date", expected_date},
-          {"Date32", expected_date},
-          {"DateTime", NaiveDateTime.truncate(expected_datetime, :second)},
-          {"DateTime64(6)", expected_datetime},
+          {"Date", ~D[2026-01-02]},
+          {"Date32", ~D[2026-01-02]},
+          {"DateTime", ~N[2026-01-02 01:30:00]},
+          {"DateTime64(6)", ~N[2026-01-02 01:30:00.123456]},
           {"DateTime('UTC')", DateTime.truncate(utc, :second)},
           {"DateTime64(6, 'UTC')", utc}
         ] do
