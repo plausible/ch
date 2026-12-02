@@ -9,7 +9,7 @@ defmodule Ch.Connection do
 
   @typep conn :: HTTP.t()
 
-  @impl true
+  @impl DBConnection
   @spec connect([Ch.start_option()]) :: {:ok, conn} | {:error, Error.t() | Mint.Types.error()}
   def connect(opts) do
     scheme = String.to_existing_atom(opts[:scheme] || "http")
@@ -77,7 +77,7 @@ defmodule Ch.Connection do
     end)
   end
 
-  @impl true
+  @impl DBConnection
   @spec ping(conn) :: {:ok, conn} | {:disconnect, Mint.Types.error() | Error.t(), conn}
   def ping(conn) do
     headers = [{"user-agent", @user_agent}]
@@ -89,33 +89,33 @@ defmodule Ch.Connection do
     end
   end
 
-  @impl true
+  @impl DBConnection
   @spec checkout(conn) :: {:ok, conn}
   def checkout(conn), do: {:ok, conn}
 
   # we "support" these four tx callbacks for Repo.checkout
   # even though ClickHouse doesn't support txs
 
-  @impl true
+  @impl DBConnection
   def handle_begin(_opts, conn), do: {:ok, %{}, conn}
-  @impl true
+  @impl DBConnection
   def handle_commit(_opts, conn), do: {:ok, %{}, conn}
-  @impl true
+  @impl DBConnection
   def handle_rollback(_opts, conn), do: {:ok, %{}, conn}
-  @impl true
+  @impl DBConnection
   def handle_status(_opts, conn), do: {:idle, conn}
 
-  @impl true
+  @impl DBConnection
   def handle_prepare(_query, _opts, conn) do
     {:error, Error.exception("prepared statements are not supported"), conn}
   end
 
-  @impl true
+  @impl DBConnection
   def handle_close(_query, _opts, conn) do
     {:error, Error.exception("prepared statements are not supported"), conn}
   end
 
-  @impl true
+  @impl DBConnection
   def handle_declare(query, params, opts, conn) do
     %Query{command: command, decode: decode} = query
     {query_params, extra_headers, body} = params
@@ -215,7 +215,7 @@ defmodule Ch.Connection do
   defp maybe_concat_buffer(buffer, data) when is_binary(buffer), do: buffer <> data
   defp maybe_concat_buffer([], data), do: data
 
-  @impl true
+  @impl DBConnection
   def handle_fetch(query, %Result{} = result, opts, {conn, reader}) do
     case reader do
       %{responses: []} ->
@@ -262,7 +262,7 @@ defmodule Ch.Connection do
     end
   end
 
-  @impl true
+  @impl DBConnection
   def handle_deallocate(_query, %Result{} = result, _opts, {conn, _reader}) do
     case HTTP.open_request_count(conn) do
       0 ->
@@ -276,7 +276,7 @@ defmodule Ch.Connection do
     end
   end
 
-  @impl true
+  @impl DBConnection
   def handle_execute(query, {:stream, ref, _body} = params, opts, conn)
       when is_reference(ref) do
     execute(query, params, opts, conn)
@@ -375,7 +375,7 @@ defmodule Ch.Connection do
     end
   end
 
-  @impl true
+  @impl DBConnection
   def disconnect(error, {conn, _reader}) do
     disconnect(error, conn)
   end
