@@ -74,6 +74,7 @@ defmodule Ch.Query do
   command_union =
     statements
     |> Enum.map(fn {_, command} -> command end)
+    |> Enum.uniq()
     |> Enum.reduce(&{:|, [], [&1, &2]})
 
   @typedoc """
@@ -172,15 +173,16 @@ defimpl DBConnection.Query, for: Ch.Query do
     multipart = add_multipart_part(multipart, "query", statement, enc_boundary)
     multipart = [multipart | "--#{boundary}--\r\n"]
 
-    {_no_query_params = [],
-     [{"x-clickhouse-format", format}, {"content-type", content_type} | headers(opts)], multipart}
+    headers = headers(opts, [{"x-clickhouse-format", format}, {"content-type", content_type}])
+
+    {_no_query_params = [], headers, multipart}
   end
 
   def encode(%Query{statement: statement}, params, opts) do
     types = Keyword.get(opts, :types)
     default_format = if types, do: "RowBinary", else: "RowBinaryWithNamesAndTypes"
     format = Keyword.get(opts, :format) || default_format
-    {query_params(params), [{"x-clickhouse-format", format} | headers(opts)], statement}
+    {query_params(params), headers(opts, [{"x-clickhouse-format", format}]), statement}
   end
 
   defp multipart_params(params, boundary) when is_map(params) do
@@ -287,11 +289,13 @@ defimpl DBConnection.Query, for: Ch.Query do
         %Result{num_rows: length(rows), rows: rows, command: command, headers: headers}
 
       "RowBinaryWithNamesAndTypes" ->
-        [names | rows] = data |> IO.iodata_to_binary() |> RowBinary.decode_names_and_rows()
+        [names, types | rows] =
+          data |> IO.iodata_to_binary() |> RowBinary.decode_names_and_types_and_rows()
 
         %Result{
           num_rows: length(rows),
           columns: names,
+          types: types,
           rows: rows,
           command: command,
           headers: headers
@@ -337,25 +341,25 @@ defimpl DBConnection.Query, for: Ch.Query do
   defp encode_param(%NaiveDateTime{} = naive), do: NaiveDateTime.to_iso8601(naive)
   defp encode_param(%Time{} = time), do: Time.to_iso8601(time)
 
-  defp encode_param(%DateTime{microsecond: microsecond} = dt) do
-    dt = DateTime.shift_zone!(dt, "Etc/UTC")
+  defp encode_param(%DateTime{microsecond: {_value, precision}} = dt) when precision > 0 do
+    # Padding needed for small values, as below: without it, 1000 to 9999 seconds since the epoch
+    # ("1600.000000") are read as a year and fail to parse.
+    unix = DateTime.to_unix(dt, Integer.pow(10, precision))
 
-    case microsecond do
-      {val, precision} when val > 0 and precision > 0 ->
-        size = Integer.pow(10, precision)
-        unix = DateTime.to_unix(dt, size)
-        seconds = div(unix, size)
-        fractional = rem(unix, size)
+    unsigned =
+      1
+      |> Decimal.new(abs(unix), -precision)
+      |> Decimal.to_string(:normal)
+      |> String.pad_leading(5 + 1 + precision, "0")
 
-        IO.iodata_to_binary([
-          Integer.to_string(seconds),
-          ?.,
-          String.pad_leading(Integer.to_string(fractional), precision, "0")
-        ])
+    if unix < 0, do: "-" <> unsigned, else: unsigned
+  end
 
-      _ ->
-        dt |> DateTime.to_unix(:second) |> Integer.to_string()
-    end
+  defp encode_param(%DateTime{} = dt) do
+    # Padding needed for small values: https://github.com/ClickHouse/ClickHouse/issues/64708
+    dt = DateTime.to_unix(dt, :second)
+    unsigned = dt |> abs() |> Integer.to_string() |> String.pad_leading(5, "0")
+    if dt < 0, do: "-" <> unsigned, else: unsigned
   end
 
   defp encode_param(tuple) when is_tuple(tuple) do
@@ -392,7 +396,7 @@ defimpl DBConnection.Query, for: Ch.Query do
 
   defp encode_array_param(nil), do: "null"
 
-  defp encode_array_param(%s{} = param) when s in [Date, NaiveDateTime] do
+  defp encode_array_param(%s{} = param) when s in [Date, NaiveDateTime, DateTime] do
     [?', encode_param(param), ?']
   end
 
@@ -416,8 +420,17 @@ defimpl DBConnection.Query, for: Ch.Query do
 
   defp decimal_to_string!(d), do: Decimal.to_string(d, :scientific)
 
-  @spec headers(Keyword.t()) :: Mint.Types.headers()
-  defp headers(opts), do: Keyword.get(opts, :headers, [])
+  @spec headers(Keyword.t(), Mint.Types.headers()) :: Mint.Types.headers()
+  defp headers(opts, defaults \\ []) do
+    headers =
+      opts
+      |> Keyword.get(:headers, [])
+      |> Enum.map(fn {name, value} -> {String.downcase(name), value} end)
+
+    Enum.reduce(defaults, headers, fn {name, value}, headers ->
+      if List.keymember?(headers, name, 0), do: headers, else: [{name, value} | headers]
+    end)
+  end
 end
 
 defimpl String.Chars, for: Ch.Query do

@@ -41,6 +41,7 @@ defmodule Ch.RowBinary do
       [3, [5 | "hello"]]
 
   """
+  @doc since: "0.1.0"
   def encode_row(row, types) do
     _encode_row(row, encoding_types(types))
   end
@@ -63,6 +64,7 @@ defmodule Ch.RowBinary do
       [3, [5 | "hello"], 4, [2 | "hi"]]
 
   """
+  @doc since: "0.1.0"
   def encode_rows(rows, types) do
     _encode_rows(rows, encoding_types(types))
   end
@@ -107,11 +109,7 @@ defmodule Ch.RowBinary do
             ],
        do: t
 
-  defp encoding_type({:datetime = d, "UTC"}), do: d
-
-  defp encoding_type({:datetime, tz}) do
-    raise ArgumentError, "can't encode DateTime with non-UTC timezone: #{inspect(tz)}"
-  end
+  defp encoding_type({:datetime = d, tz}) when is_binary(tz), do: {d, tz}
 
   defp encoding_type({:fixed_string, _len} = t), do: t
 
@@ -156,11 +154,7 @@ defmodule Ch.RowBinary do
 
   defp encoding_type({:datetime64 = t, p}), do: {t, time_unit(p)}
 
-  defp encoding_type({:datetime64 = t, p, "UTC"}), do: {t, time_unit(p)}
-
-  defp encoding_type({:datetime64, _, tz}) do
-    raise ArgumentError, "can't encode DateTime64 with non-UTC timezone: #{inspect(tz)}"
-  end
+  defp encoding_type({:datetime64 = t, p, tz}) when is_binary(tz), do: {t, time_unit(p), tz}
 
   defp encoding_type({:time64 = t, p}), do: {t, time_unit(p)}
 
@@ -285,14 +279,16 @@ defmodule Ch.RowBinary do
     type = :"decimal#{size}"
 
     def encode({unquote(type), scale} = t, %Decimal{sign: sign, coef: coef, exp: exp} = d) do
+      # RowBinary stores decimals as signed scaled integers. Use the corresponding integer
+      # encoder so coefficients that exceed the storage width are rejected instead of truncated.
       cond do
         scale == -exp ->
           i = sign * coef
-          <<i::unquote(size)-little>>
+          encode(unquote(:"i#{size}"), i)
 
         exp >= 0 ->
           i = sign * coef * Integer.pow(10, exp + scale)
-          <<i::unquote(size)-little>>
+          encode(unquote(:"i#{size}"), i)
 
         true ->
           encode(t, Decimal.round(d, scale))
@@ -332,7 +328,9 @@ defmodule Ch.RowBinary do
   end
 
   def encode({:tuple, types}, values) when is_list(types) and is_list(values) do
-    encode_row(values, types)
+    # types were already normalized by encoding_type({:tuple, ts}); use the
+    # private encoder so we don't re-run encoding_types/1 on normalized types
+    _encode_row(values, types)
   end
 
   def encode({:tuple, types}, nil) when is_list(types) do
@@ -347,14 +345,22 @@ defmodule Ch.RowBinary do
 
   def encode(:datetime, %NaiveDateTime{} = datetime) do
     {seconds, _micros} = NaiveDateTime.to_gregorian_seconds(datetime)
-    <<seconds - @epoch_gregorian_seconds::32-little>>
+    encode_datetime(seconds - @epoch_gregorian_seconds, datetime)
   end
 
   def encode(:datetime, %DateTime{} = datetime) do
-    <<DateTime.to_unix(datetime, :second)::32-little>>
+    datetime |> DateTime.to_unix(:second) |> encode_datetime(datetime)
   end
 
   def encode(:datetime, nil), do: <<0::32>>
+
+  # RowBinary stores Unix timestamps, so the type timezone only matters when a
+  # naive wall-clock value needs to be resolved to an instant.
+  def encode({:datetime, timezone}, %NaiveDateTime{} = datetime) when is_binary(timezone) do
+    encode(:datetime, DateTime.from_naive!(datetime, timezone))
+  end
+
+  def encode({:datetime, timezone}, value) when is_binary(timezone), do: encode(:datetime, value)
 
   def encode({:datetime64, time_unit}, %NaiveDateTime{} = datetime) do
     {seconds, micros} = NaiveDateTime.to_gregorian_seconds(datetime)
@@ -367,6 +373,15 @@ defmodule Ch.RowBinary do
   end
 
   def encode({:datetime64, _time_unit}, nil), do: <<0::64>>
+
+  def encode({:datetime64, time_unit, timezone}, %NaiveDateTime{} = datetime)
+      when is_binary(timezone) do
+    encode({:datetime64, time_unit}, DateTime.from_naive!(datetime, timezone))
+  end
+
+  def encode({:datetime64, time_unit, timezone}, value) when is_binary(timezone) do
+    encode({:datetime64, time_unit}, value)
+  end
 
   def encode(:date, %Date{} = date) do
     <<Date.to_gregorian_days(date) - @epoch_gregorian_days::16-little>>
@@ -421,15 +436,31 @@ defmodule Ch.RowBinary do
 
   def encode(:uuid, nil), do: <<0::128>>
 
-  def encode(:ipv4, {a, b, c, d}), do: [d, c, b, a]
+  def encode(:ipv4, {a, b, c, d})
+      when is_integer(a) and a in 0..255 and is_integer(b) and b in 0..255 and is_integer(c) and
+             c in 0..255 and is_integer(d) and d in 0..255,
+      do: [d, c, b, a]
+
   def encode(:ipv4, nil), do: <<0::32>>
 
-  def encode(:ipv6, {b1, b2, b3, b4, b5, b6, b7, b8}) do
+  def encode(:ipv4, address) do
+    raise ArgumentError, "invalid IPv4 address: #{inspect(address)}"
+  end
+
+  def encode(:ipv6, {b1, b2, b3, b4, b5, b6, b7, b8})
+      when is_integer(b1) and b1 in 0..65_535 and is_integer(b2) and b2 in 0..65_535 and
+             is_integer(b3) and b3 in 0..65_535 and is_integer(b4) and b4 in 0..65_535 and
+             is_integer(b5) and b5 in 0..65_535 and is_integer(b6) and b6 in 0..65_535 and
+             is_integer(b7) and b7 in 0..65_535 and is_integer(b8) and b8 in 0..65_535 do
     <<b1::16, b2::16, b3::16, b4::16, b5::16, b6::16, b7::16, b8::16>>
   end
 
   def encode(:ipv6, <<_::128>> = encoded), do: encoded
   def encode(:ipv6, nil), do: <<0::128>>
+
+  def encode(:ipv6, address) do
+    raise ArgumentError, "invalid IPv6 address: #{inspect(address)}"
+  end
 
   def encode(:point, {x, y}), do: [encode(:f64, x) | encode(:f64, y)]
   def encode(:point, nil), do: <<0::128>>
@@ -446,7 +477,10 @@ defmodule Ch.RowBinary do
       _ when is_float(value) -> [0x0E | encode(:f64, value)]
       %Date{} -> [0x0F | encode(:date, value)]
       %NaiveDateTime{} -> [0x11 | encode(:datetime, value)]
-      [] -> [0x1E, 0x00]
+      # A Dynamic value is <type descriptor><value>. `0x1E 0x00` is the
+      # Array(Nothing) descriptor; the trailing `0` is the varint array length
+      # for an empty array, which the wire format still requires.
+      [] -> [0x1E, 0x00, 0]
     end
   end
 
@@ -485,6 +519,18 @@ defmodule Ch.RowBinary do
     end
   end
 
+  @compile inline: [encode_datetime: 2]
+  defp encode_datetime(seconds, datetime) when seconds < 0 do
+    raise ArgumentError, "cannot encode #{datetime} as DateTime since it's before Unix epoch"
+  end
+
+  defp encode_datetime(seconds, datetime) when seconds > 0xFFFFFFFF do
+    raise ArgumentError,
+          "cannot encode #{datetime} as DateTime since it's after the maximum Unix timestamp"
+  end
+
+  defp encode_datetime(seconds, _datetime), do: <<seconds::32-little>>
+
   defp encode_varint_cont(i) when i < 128, do: <<i>>
 
   defp encode_varint_cont(i) do
@@ -509,7 +555,7 @@ defmodule Ch.RowBinary do
     try do
       encode(type, value)
     else
-      encoded -> [idx | encoded]
+      encoded -> [idx, encoded]
     rescue
       _e -> try_encode_variant(types, idx + 1, value)
     end
@@ -574,7 +620,7 @@ defmodule Ch.RowBinary do
 
   @doc false
   @spec decode_header(binary()) ::
-          {:ok, names :: [String.t()], types :: [term], rest :: binary} | :more
+          {:ok, names :: [String.t()], types :: [String.t()], rest :: binary} | :more
   def decode_header(row_binary_with_names_and_types)
 
   for {pattern, value} <- varints do
@@ -588,7 +634,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_names(<<rest::bytes>>, 0, count, names) do
-    decode_header_types(rest, count, _acc = [], :lists.reverse(names))
+    decode_header_types(rest, count, _acc = [], names)
   end
 
   for {pattern, value} <- varints do
@@ -607,7 +653,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_types(<<rest::bytes>>, 0, types, names) do
-    {:ok, names, decoding_types_reverse(types), rest}
+    {:ok, reverse_and_copy(names, []), reverse_and_copy(types, []), rest}
   end
 
   for {pattern, value} <- varints do
@@ -625,6 +671,13 @@ defmodule Ch.RowBinary do
     :more
   end
 
+  # Copy column metadata so it can outlive the response buffer.
+  defp reverse_and_copy([field | fields], acc) do
+    reverse_and_copy(fields, [:binary.copy(field) | acc])
+  end
+
+  defp reverse_and_copy([], acc), do: acc
+
   @doc """
   Decodes [RowBinaryWithNamesAndTypes](https://clickhouse.com/docs/en/interfaces/formats/RowBinaryWithNamesAndTypes) into rows.
 
@@ -634,6 +687,7 @@ defmodule Ch.RowBinary do
       [[2]]
 
   """
+  @doc since: "0.1.0"
   def decode_rows(row_binary_with_names_and_types)
   def decode_rows(<<>>), do: []
 
@@ -652,11 +706,27 @@ defmodule Ch.RowBinary do
       [["1+1"], [2]]
 
   """
-  def decode_names_and_rows(row_binary_with_names_and_types)
+  @doc since: "0.3.1"
+  def decode_names_and_rows(row_binary_with_names_and_types) do
+    [names, _types | rows] = decode_names_and_types_and_rows(row_binary_with_names_and_types)
+    [names | rows]
+  end
 
-  for {pattern, value} <- varints do
-    def decode_names_and_rows(<<unquote(pattern), rest::bytes>>) do
-      decode_names(rest, unquote(value), unquote(value), _acc = [])
+  @doc """
+  Same as `decode_names_and_rows/1` but the second element is a list of
+  ClickHouse type names as strings.
+
+  Example:
+
+      iex> decode_names_and_types_and_rows(<<1, 3, "1+1"::bytes, 5, "UInt8"::bytes, 2>>)
+      [["1+1"], ["UInt8"], [2]]
+
+  """
+  @doc since: "0.9.4"
+  def decode_names_and_types_and_rows(row_binary_with_names_and_types) do
+    case decode_header(row_binary_with_names_and_types) do
+      {:ok, names, types, rest} -> [names, types | decode_rows(rest, types)]
+      :more -> raise ArgumentError, "incomplete RowBinaryWithNamesAndTypes header"
     end
   end
 
@@ -669,6 +739,7 @@ defmodule Ch.RowBinary do
       [[1]]
 
   """
+  @doc since: "0.1.0"
   def decode_rows(row_binary, types)
   def decode_rows(<<>>, _types), do: []
 
@@ -802,21 +873,6 @@ defmodule Ch.RowBinary do
   for {pattern, value} <- varints do
     defp skip_names(<<unquote(pattern), _::size(unquote(value))-bytes, rest::bytes>>, left, count) do
       skip_names(rest, left - 1, count)
-    end
-  end
-
-  defp decode_names(<<rest::bytes>>, 0, count, names) do
-    [:lists.reverse(names) | decode_types(rest, count, _acc = [])]
-  end
-
-  for {pattern, value} <- varints do
-    defp decode_names(
-           <<unquote(pattern), name::size(unquote(value))-bytes, rest::bytes>>,
-           left,
-           count,
-           acc
-         ) do
-      decode_names(rest, left - 1, count, [name | acc])
     end
   end
 
@@ -1400,13 +1456,11 @@ defmodule Ch.RowBinary do
       {:datetime, timezone} ->
         case bin do
           <<s::32-little, bin::bytes>> ->
-            dt = DateTime.from_unix!(s)
-
             dt =
               case timezone do
-                nil -> DateTime.to_naive(dt)
-                "UTC" -> dt
-                _ -> DateTime.shift_zone!(dt, timezone)
+                nil -> NaiveDateTime.from_gregorian_seconds(s + @epoch_gregorian_seconds)
+                "UTC" -> DateTime.from_unix!(s)
+                _ -> s |> DateTime.from_unix!() |> DateTime.shift_zone!(timezone)
               end
 
             decode_rows(types_rest, bin, [dt | row], rows, types)
@@ -1482,14 +1536,12 @@ defmodule Ch.RowBinary do
 
       {:datetime64, time_unit, timezone} ->
         case bin do
-          <<s::64-little-signed, bin::bytes>> ->
-            dt = DateTime.from_unix!(s, time_unit)
-
+          <<ticks::64-little-signed, bin::bytes>> ->
             dt =
               case timezone do
-                nil -> DateTime.to_naive(dt)
-                "UTC" -> dt
-                _ -> DateTime.shift_zone!(dt, timezone)
+                nil -> naive_datetime_from_unix(ticks, time_unit)
+                "UTC" -> DateTime.from_unix!(ticks, time_unit)
+                _ -> ticks |> DateTime.from_unix!(time_unit) |> DateTime.shift_zone!(timezone)
               end
 
             decode_rows(types_rest, bin, [dt | row], rows, types)
@@ -1553,16 +1605,26 @@ defmodule Ch.RowBinary do
     end
   end
 
-  @compile inline: [time_unit: 1]
+  @compile inline: [time_unit: 1, time_precision: 1]
   for precision <- 0..9 do
     time_unit = Integer.pow(10, precision)
     defp time_unit(unquote(precision)), do: unquote(time_unit)
+
+    if precision <= 6 do
+      defp time_precision(unquote(time_unit)), do: unquote(precision)
+    end
   end
 
   @compile inline: [time_after_midnight: 2]
+  defp time_after_midnight(ticks, 1) when ticks >= 0 and ticks < 86400 do
+    Time.from_seconds_after_midnight(ticks)
+  end
+
   defp time_after_midnight(ticks, time_unit) do
     if ticks >= 0 and ticks < 86400 * time_unit do
-      ticks |> DateTime.from_unix!(time_unit) |> DateTime.to_time()
+      seconds = div(ticks, time_unit)
+      subsecond_ticks = rem(ticks, time_unit)
+      Time.from_seconds_after_midnight(seconds, microsecond_precision(subsecond_ticks, time_unit))
     else
       # since ClickHouse supports Time64 values of [-999:59:59.999999999, 999:59:59.999999999]
       # and Elixir's Time supports values of [00:00:00.000000, 23:59:59.999999]
@@ -1572,5 +1634,36 @@ defmodule Ch.RowBinary do
 
       # TODO: we could potentially decode ClickHouse's Time/Time64 values as Elixir's Duration when it's out of Elixir's Time range
     end
+  end
+
+  @compile inline: [naive_datetime_from_unix: 2]
+  defp naive_datetime_from_unix(ticks, 1) do
+    NaiveDateTime.from_gregorian_seconds(ticks + @epoch_gregorian_seconds)
+  end
+
+  defp naive_datetime_from_unix(ticks, time_unit) do
+    seconds = div(ticks, time_unit)
+    subsecond_ticks = rem(ticks, time_unit)
+
+    {seconds, subsecond_ticks} =
+      if subsecond_ticks < 0 do
+        {seconds - 1, subsecond_ticks + time_unit}
+      else
+        {seconds, subsecond_ticks}
+      end
+
+    NaiveDateTime.from_gregorian_seconds(
+      seconds + @epoch_gregorian_seconds,
+      microsecond_precision(subsecond_ticks, time_unit)
+    )
+  end
+
+  @compile inline: [microsecond_precision: 2]
+  defp microsecond_precision(subsecond_ticks, time_unit) when time_unit <= 1_000_000 do
+    {subsecond_ticks * div(1_000_000, time_unit), time_precision(time_unit)}
+  end
+
+  defp microsecond_precision(subsecond_ticks, time_unit) do
+    {div(subsecond_ticks, div(time_unit, 1_000_000)), 6}
   end
 end

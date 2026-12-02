@@ -11,7 +11,7 @@ on:
 jobs:
   test:
     name: "test @ elixir:${{ matrix.elixir }} otp:${{ matrix.otp }} clickhouse:${{ matrix.clickhouse }}${{ matrix.dialyzer && ' +dialyzer' || '' }}${{ matrix.lint && ' +lint' || '' }}"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     env:
       MIX_ENV: test
@@ -37,7 +37,7 @@ jobs:
           # - https://github.com/plausible/analytics/blob/master/.github/workflows/elixir.yml
           - elixir: 1.20.2
             otp: 28.5.0.3
-            clickhouse: 25.11.5.8
+            clickhouse: 26.10.3.7
 
     services:
       clickhouse:
@@ -46,17 +46,17 @@ jobs:
           - 8123:8123
         env:
           # https://github.com/ClickHouse/ClickHouse/issues/75494
-          CLICKHOUSE_SKIP_USER_SETUP: 1
-          options: >-
-            --health-cmd nc -zw3 localhost 8124
-            --health-interval 10s
-            --health-timeout 5s
-            --health-retries 5
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+        options: >-
+          --health-cmd "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
       toxiproxy:
         image: ghcr.io/shopify/toxiproxy:2.12.0
         ports:
-          - 8474:8474
-          - 8475-8480:8475-8480
+          - 127.0.0.1:8474:8474
+          - 127.0.0.1:8475:8475
 
     steps:
       - uses: actions/checkout@v7
@@ -70,9 +70,8 @@ jobs:
       - name: Restore deps cache
         uses: actions/cache@v6
         with:
-          path: |
-            deps
-            _build
+          # Mix can load stale consolidated protocols from a cached _build after an Elixir upgrade.
+          path: deps
           key: test-${{ steps.beam.outputs.elixir-version }}-${{ github.head_ref || github.ref }}-${{ hashFiles('**/mix.lock') }}
           restore-keys: |
             test-${{ steps.beam.outputs.elixir-version }}-${{ github.head_ref || github.ref }}-
@@ -92,7 +91,7 @@ jobs:
       - run: mix format --check-formatted
         if: ${{ matrix.lint }}
 
-      - run: mix test --include slow
+      - run: mix test --include slow --include toxiproxy
 
       - name: Restore PLTs cache
         if: ${{ matrix.dialyzer }}

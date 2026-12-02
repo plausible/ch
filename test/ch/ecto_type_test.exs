@@ -204,7 +204,6 @@ defmodule Ch.EctoTypeTest do
   end
 
   # TODO check size?
-  # TODO casting from binary wouldn't work for large values of 128 and 256 sized ints
   for size <- [8, 16, 32, 64, 128, 256] do
     for {encoded, decoded} <- [{"Int#{size}", :"i#{size}"}, {"UInt#{size}", :"u#{size}"}] do
       test encoded do
@@ -223,6 +222,40 @@ defmodule Ch.EctoTypeTest do
         assert {:ok, 1} = Ecto.Type.load(type, 1)
       end
     end
+  end
+
+  for {encoded, boundary, value} <- [
+        {"Int128", "minimum", -Bitwise.bsl(1, 127)},
+        {"Int128", "maximum", Bitwise.bsl(1, 127) - 1},
+        {"UInt128", "maximum", Bitwise.bsl(1, 128) - 1},
+        {"Int256", "minimum", -Bitwise.bsl(1, 255)},
+        {"Int256", "maximum", Bitwise.bsl(1, 255) - 1},
+        {"UInt256", "maximum", Bitwise.bsl(1, 256) - 1}
+      ] do
+    test "#{encoded} casts its #{boundary} value from a string" do
+      type = Ecto.ParameterizedType.init(Ch, type: unquote(encoded))
+      value = unquote(value)
+
+      assert {:ok, ^value} = Ecto.Type.cast(type, Integer.to_string(value))
+    end
+  end
+
+  test "UInt256 casts plus-prefixed and nested maximum values from strings" do
+    value = Bitwise.bsl(1, 256) - 1
+    string = Integer.to_string(value)
+    type = Ecto.ParameterizedType.init(Ch, type: "UInt256")
+    array_type = Ecto.ParameterizedType.init(Ch, type: "Array(UInt256)")
+    nested_array_type = Ecto.ParameterizedType.init(Ch, type: "Array(Array(UInt256))")
+
+    assert {:ok, ^value} = Ecto.Type.cast(type, "+" <> string)
+    assert {:ok, [^value]} = Ecto.Type.cast(array_type, [string])
+    assert {:ok, [[^value]]} = Ecto.Type.cast(nested_array_type, [[string]])
+  end
+
+  test "UInt256 rejects unnecessarily large integer strings" do
+    type = Ecto.ParameterizedType.init(Ch, type: "UInt256")
+
+    assert :error = Ecto.Type.cast(type, String.duplicate("9", 80))
   end
 
   test "Map(String, UInt64)" do
@@ -296,6 +329,23 @@ defmodule Ch.EctoTypeTest do
     assert {:ok, ~D[2001-01-01]} = Ecto.Type.load(type, ~D[2001-01-01])
   end
 
+  test "casting a non-UTC DateTime preserves local date and time for timezone-less types" do
+    utc = ~U[2026-01-01 17:30:00.123456Z]
+    datetime = DateTime.shift_zone!(utc, "Asia/Taipei")
+
+    for {name, expected} <- [
+          {"Date", ~D[2026-01-02]},
+          {"Date32", ~D[2026-01-02]},
+          {"DateTime", ~N[2026-01-02 01:30:00]},
+          {"DateTime64(6)", ~N[2026-01-02 01:30:00.123456]},
+          {"DateTime('UTC')", DateTime.truncate(utc, :second)},
+          {"DateTime64(6, 'UTC')", utc}
+        ] do
+      type = Ecto.ParameterizedType.init(Ch, type: name)
+      assert Ecto.Type.cast(type, datetime) == {:ok, expected}, "unexpected cast for #{name}"
+    end
+  end
+
   test "Time" do
     assert {:parameterized, {Ch, :time}} = type = Ecto.ParameterizedType.init(Ch, type: "Time")
 
@@ -304,6 +354,8 @@ defmodule Ch.EctoTypeTest do
 
     assert {:ok, ~T[12:34:56]} = Ecto.Type.cast(type, ~T[12:34:56])
     assert {:ok, ~T[12:34:56]} = Ecto.Type.cast(type, "12:34:56")
+    assert {:ok, ~T[12:34:56]} = Ecto.Type.cast(type, ~T[12:34:56.123456])
+    assert {:ok, ~T[12:34:56]} = Ecto.Type.cast(type, "12:34:56.123456")
     assert {:ok, nil} = Ecto.Type.cast(type, nil)
 
     assert :error = Ecto.Type.cast(type, "asdf")
@@ -312,21 +364,65 @@ defmodule Ch.EctoTypeTest do
     assert {:ok, ~T[12:34:56]} = Ecto.Type.load(type, ~T[12:34:56])
   end
 
-  test "Time64(3)" do
-    assert {:parameterized, {Ch, {:time64, 6}}} =
-             type = Ecto.ParameterizedType.init(Ch, type: "Time64(6)")
+  for precision <- [0, 3, 6, 9] do
+    test "Time64(#{precision}) preserves microseconds until encoding" do
+      assert {:parameterized, {Ch, {:time64, unquote(precision)}}} =
+               type = Ecto.ParameterizedType.init(Ch, type: unquote("Time64(#{precision})"))
 
-    assert Ecto.Type.type(type) == :time
-    assert Ecto.Type.format(type) == "#Ch<Time64(6)>"
+      assert Ecto.Type.type(type) == :time_usec
+      assert Ecto.Type.format(type) == unquote("#Ch<Time64(#{precision})>")
 
-    assert {:ok, ~T[12:34:56]} = Ecto.Type.cast(type, ~T[12:34:56])
-    assert {:ok, ~T[12:34:56]} = Ecto.Type.cast(type, "12:34:56")
-    assert {:ok, nil} = Ecto.Type.cast(type, nil)
+      assert {:ok, ~T[12:34:56.123456]} = Ecto.Type.cast(type, ~T[12:34:56.123456])
+      assert {:ok, ~T[12:34:56.123456]} = Ecto.Type.cast(type, "12:34:56.123456")
+      assert {:ok, ~T[12:34:56.123000]} = Ecto.Type.cast(type, ~T[12:34:56.123])
+      assert {:ok, ~T[12:34:56.123000]} = Ecto.Type.cast(type, "12:34:56.123")
+      assert {:ok, ~T[12:34:56.000000]} = Ecto.Type.cast(type, ~T[12:34:56])
+      assert {:ok, ~T[12:34:56.000000]} = Ecto.Type.cast(type, "12:34:56")
+      assert {:ok, nil} = Ecto.Type.cast(type, nil)
 
-    assert :error = Ecto.Type.cast(type, "asdf")
+      assert :error = Ecto.Type.cast(type, "asdf")
+      assert :error = Ecto.Type.cast(type, "24:00:00")
 
-    assert {:ok, ~T[12:34:56]} = Ecto.Type.dump(type, ~T[12:34:56])
-    assert {:ok, ~T[12:34:56]} = Ecto.Type.load(type, ~T[12:34:56])
+      assert {:ok, ~T[12:34:56.123456]} = Ecto.Type.dump(type, ~T[12:34:56.123456])
+      assert {:ok, ~T[12:34:56.123456]} = Ecto.Type.load(type, ~T[12:34:56.123456])
+    end
+  end
+
+  test "Time64 wrappers preserve microseconds" do
+    for precision <- [0, 3, 6, 9],
+        raw <- [
+          "Nullable(Time64(#{precision}))",
+          "LowCardinality(Time64(#{precision}))",
+          "SimpleAggregateFunction(any, Time64(#{precision}))"
+        ] do
+      type = Ecto.ParameterizedType.init(Ch, type: raw)
+
+      assert Ecto.Type.type(type) == :time_usec
+      assert {:ok, ~T[12:34:56.123456]} = Ecto.Type.cast(type, ~T[12:34:56.123456])
+      assert {:ok, ~T[12:34:56.123456]} = Ecto.Type.cast(type, "12:34:56.123456")
+      assert {:ok, nil} = Ecto.Type.cast(type, nil)
+      assert :error = Ecto.Type.cast(type, "asdf")
+    end
+  end
+
+  test "arrays containing Time64 preserve microseconds" do
+    for precision <- [0, 3, 6, 9],
+        type <- [
+          Ecto.ParameterizedType.init(Ch, type: "Array(Time64(#{precision}))"),
+          Ecto.ParameterizedType.init(Ch,
+            type: "Array(LowCardinality(Nullable(Time64(#{precision}))))"
+          ),
+          {:array, Ecto.ParameterizedType.init(Ch, type: "Time64(#{precision})")}
+        ] do
+      assert Ecto.Type.type(type) == {:array, :time_usec}
+
+      assert {:ok, [~T[12:34:56.123456], ~T[12:34:56.123456], nil]} =
+               Ecto.Type.cast(type, [~T[12:34:56.123456], "12:34:56.123456", nil])
+
+      assert {:ok, []} = Ecto.Type.cast(type, [])
+      assert {:ok, nil} = Ecto.Type.cast(type, nil)
+      assert :error = Ecto.Type.cast(type, ["asdf"])
+    end
   end
 
   test "Bool" do
@@ -625,6 +721,57 @@ defmodule Ch.EctoTypeTest do
 
     assert {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} = Ecto.Type.dump(type, {0, 0, 0, 0, 0, 0, 0, 1})
     assert {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} = Ecto.Type.load(type, {0, 0, 0, 0, 0, 0, 0, 1})
+  end
+
+  for {encoded, arity, maximum, text} <- [
+        {"IPv4", 4, 255, "1.1.1.1"},
+        {"IPv6", 8, 65535, "1:1:1:1:1:1:1:1"}
+      ] do
+    test "#{encoded} tuple components must be integers in range" do
+      type = Ecto.ParameterizedType.init(Ch, type: unquote(encoded))
+      minimum = :erlang.make_tuple(unquote(arity), 0)
+      maximum = :erlang.make_tuple(unquote(arity), unquote(maximum))
+
+      assert {:ok, ^minimum} = Ecto.Type.cast(type, minimum)
+      assert {:ok, ^maximum} = Ecto.Type.cast(type, maximum)
+
+      for index <- 0..(unquote(arity) - 1),
+          value <- [-1, unquote(maximum) + 1, 1.0, 1.5, "1", :invalid, nil] do
+        assert :error = Ecto.Type.cast(type, put_elem(minimum, index, value))
+      end
+    end
+
+    test "#{encoded} rejects tuples with wrong arities" do
+      type = Ecto.ParameterizedType.init(Ch, type: unquote(encoded))
+
+      for arity <- [0, unquote(arity) - 1, unquote(arity) + 1] do
+        assert :error = Ecto.Type.cast(type, :erlang.make_tuple(arity, 0))
+      end
+    end
+
+    test "#{encoded} nested casts validate tuple components" do
+      encoded = unquote(encoded)
+      address = :erlang.make_tuple(unquote(arity), 1)
+      invalid = put_elem(address, 0, unquote(maximum) + 1)
+
+      for {raw, wrap} <- [
+            {"Nullable(#{encoded})", &Function.identity/1},
+            {"LowCardinality(#{encoded})", &Function.identity/1},
+            {"Array(Nullable(#{encoded}))", &[&1, nil]},
+            {"Tuple(#{encoded})", &{&1}},
+            {"Map(String, #{encoded})", &%{"address" => &1}},
+            {"Map(#{encoded}, String)", &%{&1 => "address"}}
+          ] do
+        type = Ecto.ParameterizedType.init(Ch, type: raw)
+        expected = wrap.(address)
+
+        assert {:ok, ^expected} = Ecto.Type.cast(type, wrap.(address))
+        assert {:ok, ^expected} = Ecto.Type.cast(type, wrap.(unquote(text)))
+        assert {:ok, ^expected} = Ecto.Type.cast(type, wrap.(to_charlist(unquote(text))))
+        assert {:ok, nil} = Ecto.Type.cast(type, nil)
+        assert :error = Ecto.Type.cast(type, wrap.(invalid))
+      end
+    end
   end
 
   test "Point" do

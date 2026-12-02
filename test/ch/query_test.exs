@@ -106,6 +106,23 @@ defmodule Ch.QueryTest do
                ).rows
     end
 
+    test "result types distinguish UUIDs from fixed strings", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      sql = """
+      SELECT
+        '30313233-3435-3637-3839-616263646566'::UUID AS id,
+        '0123456789abcdef'::FixedString(16) AS label
+      """
+
+      assert %Ch.Result{
+               columns: ["id", "label"],
+               types: ["UUID", "FixedString(16)"],
+               rows: [["0123456789abcdef", "0123456789abcdef"]]
+             } = Ch.query!(conn, sql, [], query_options)
+    end
+
     # https://clickhouse.com/docs/sql-reference/data-types/time
     @tag :time
     test "decode time", %{conn: conn, query_options: query_options} do
@@ -454,6 +471,66 @@ defmodule Ch.QueryTest do
       # assert [[[1, nil, 3]]] = Ch.query!(conn, "SELECT {$0:Array(integer)}", [[1, nil, 3]], query_options).rows
     end
 
+    test "encode datetimes close to unix epoch", %{conn: conn, query_options: query_options} do
+      assert [[~U[1970-01-01 00:00:00Z]]] ==
+               Ch.query!(
+                 conn,
+                 "SELECT {$0:DateTime('UTC')}",
+                 [~U[1970-01-01 00:00:00Z]],
+                 query_options
+               ).rows
+
+      assert [[~U[1970-01-01 00:00:00.001Z]]] ==
+               Ch.query!(
+                 conn,
+                 "SELECT {$0:DateTime64(3, 'UTC')}",
+                 [~U[1970-01-01 00:00:00.001Z]],
+                 query_options
+               ).rows
+
+      assert [[~U[1969-12-31 23:59:59Z]]] ==
+               Ch.query!(
+                 conn,
+                 "SELECT {$0:DateTime64(0, 'UTC')}",
+                 [~U[1969-12-31 23:59:59Z]],
+                 query_options
+               ).rows
+
+      # This is currently blocked on https://github.com/ClickHouse/ClickHouse/issues/96745
+      # assert [[~U[1969-12-31 23:59:59.500Z]]] ==
+      #          Ch.query!(
+      #            conn,
+      #            "SELECT {$0:DateTime64(3, 'UTC')}",
+      #            [~U[1969-12-31 23:59:59.500Z]],
+      #            query_options
+      #          ).rows
+
+      assert [[~U[1969-12-31 23:59:58.500Z]]] ==
+               Ch.query!(
+                 conn,
+                 "SELECT {$0:DateTime64(3, 'UTC')}",
+                 [~U[1969-12-31 23:59:58.500Z]],
+                 query_options
+               ).rows
+
+      # 1000 to 9999 seconds after the epoch: a four-digit integer part would be read as a year
+      for dt <- [~U[1970-01-01 00:16:40.000000Z], ~U[1970-01-01 00:26:40.123456Z]] do
+        assert [[^dt]] =
+                 Ch.query!(conn, "SELECT {$0:DateTime64(6, 'UTC')}", [dt], query_options).rows
+
+        assert [[[^dt]]] =
+                 Ch.query!(conn, "SELECT {$0:Array(DateTime64(6, 'UTC'))}", [[dt]], query_options).rows
+      end
+
+      assert [[~U[1969-12-31 21:13:20.000Z]]] ==
+               Ch.query!(
+                 conn,
+                 "SELECT {$0:DateTime64(3, 'UTC')}",
+                 [~U[1969-12-31 21:13:20.000Z]],
+                 query_options
+               ).rows
+    end
+
     test "encode network types", %{conn: conn, query_options: query_options} do
       # TODO, or wrap in custom struct like in postgrex
       # assert [["127.0.0.1/32"]] =
@@ -480,8 +557,20 @@ defmodule Ch.QueryTest do
 
       assert res.command == :select
       assert res.columns == ["number", "b"]
+      assert res.types == ["UInt64", "String"]
       assert res.rows == []
       assert res.num_rows == 0
+    end
+
+    test "result types require a decoded RowBinary header", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      assert %Ch.Result{types: nil, rows: [[1]]} =
+               Ch.query!(conn, "SELECT 1", [], Keyword.put(query_options, :types, ["UInt8"]))
+
+      assert %Ch.Result{types: nil} =
+               Ch.query!(conn, "SELECT 1", [], Keyword.put(query_options, :decode, false))
     end
 
     test "error struct", %{conn: conn, query_options: query_options} do
@@ -490,6 +579,82 @@ defmodule Ch.QueryTest do
 
     test "error code", %{conn: conn, query_options: query_options} do
       assert {:error, %Ch.Error{code: 62}} = Ch.query(conn, "wat", [], query_options)
+    end
+
+    test "mixed-case x-clickhouse-format overrides the default", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      for header_name <- [
+            "x-clickhouse-format",
+            "X-ClickHouse-Format",
+            "x-ClIcKhOuSe-FoRmAt"
+          ] do
+        result =
+          Ch.query!(
+            conn,
+            "SELECT 1",
+            [],
+            Keyword.merge(query_options, headers: [{header_name, "CSV"}])
+          )
+
+        assert IO.iodata_to_binary(result.data) == "1\n"
+        assert result.columns == nil
+        assert result.types == nil
+        assert :proplists.get_value("x-clickhouse-format", result.headers) == "CSV"
+      end
+    end
+
+    test "mixed-case user-agent overrides the default", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      assert %Ch.Result{rows: [["custom-agent/ABC"]]} =
+               Ch.query!(
+                 conn,
+                 "SELECT getClientHTTPHeader('user-agent')",
+                 [],
+                 Keyword.merge(query_options,
+                   headers: [{"User-Agent", "custom-agent/ABC"}],
+                   settings: [allow_get_client_http_header: 1]
+                 )
+               )
+    end
+
+    test "first x-clickhouse-format header wins regardless of case", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      result =
+        Ch.query!(
+          conn,
+          "SELECT 1",
+          [],
+          Keyword.merge(query_options,
+            headers: [
+              {"X-ClickHouse-Format", "CSV"},
+              {"x-clickhouse-format", "JSONEachRow"}
+            ]
+          )
+        )
+
+      assert IO.iodata_to_binary(result.data) == "1\n"
+      assert :proplists.get_value("x-clickhouse-format", result.headers) == "CSV"
+    end
+
+    test "handles ClickHouse 100 Continue response", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      opts = Keyword.merge(query_options, headers: [{"expect", "100-continue"}])
+
+      assert {:ok, %Ch.Result{rows: [[1]], headers: headers_continue}} =
+               Ch.query(conn, "SELECT 1", [], opts)
+
+      assert {:ok, %Ch.Result{rows: [[1]], headers: headers_normal}} =
+               Ch.query(conn, "SELECT 1", [], query_options)
+
+      assert :proplists.get_keys(headers_continue) == :proplists.get_keys(headers_normal)
     end
 
     test "connection works after failure in execute", %{conn: conn, query_options: query_options} do

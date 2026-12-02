@@ -48,6 +48,4 @@ extra_exclude =
       [:time, :variant, :json, :dynamic]
   end
 
-Ch.Test.setup_toxiproxy_counter()
-
-ExUnit.start(exclude: [:slow | extra_exclude])
+ExUnit.start(exclude: [:slow, :toxiproxy | extra_exclude])

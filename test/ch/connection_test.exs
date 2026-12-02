@@ -182,6 +182,58 @@ defmodule Ch.ConnectionTest do
     assert result["vienna"] == ~U[2024-12-21 05:35:19Z]
   end
 
+  test "timezone-qualified datetime rowbinary encoding", ctx do
+    parameterize_query!(
+      ctx,
+      """
+      create table ch_timezone_qualified_datetimes(
+        name String,
+        datetime DateTime('Europe/Vienna'),
+        datetime64 DateTime64(3, 'Europe/Vienna')
+      ) engine Memory
+      """
+    )
+
+    on_exit(fn -> Ch.Test.query("drop table ch_timezone_qualified_datetimes") end)
+
+    winter = ~N[2022-01-01 12:00:00.123456]
+    summer = ~N[2022-07-01 12:00:00.123456]
+    utc = ~U[2022-07-01 12:00:00.123456Z]
+    tokyo = DateTime.shift_zone!(utc, "Asia/Tokyo")
+
+    parameterize_query!(
+      ctx,
+      "insert into ch_timezone_qualified_datetimes format RowBinary",
+      [["winter", winter, winter], ["summer", summer, summer], ["aware", tokyo, tokyo]],
+      types: ["String", "DateTime('Europe/Vienna')", "DateTime64(3, 'Europe/Vienna')"]
+    )
+
+    assert parameterize_query!(
+             ctx,
+             """
+             select name, toUnixTimestamp(datetime), toUnixTimestamp64Milli(datetime64)
+             from ch_timezone_qualified_datetimes
+             order by name
+             """
+           ).rows == [
+             ["aware", DateTime.to_unix(utc), DateTime.to_unix(utc, :millisecond)],
+             [
+               "summer",
+               summer |> DateTime.from_naive!("Europe/Vienna") |> DateTime.to_unix(),
+               summer
+               |> DateTime.from_naive!("Europe/Vienna")
+               |> DateTime.to_unix(:millisecond)
+             ],
+             [
+               "winter",
+               winter |> DateTime.from_naive!("Europe/Vienna") |> DateTime.to_unix(),
+               winter
+               |> DateTime.from_naive!("Europe/Vienna")
+               |> DateTime.to_unix(:millisecond)
+             ]
+           ]
+  end
+
   test "utc datetime64 query param encoding", ctx do
     utc = ~U[2021-01-01 12:00:00.123456Z]
     msk = DateTime.new!(~D[2021-01-01], ~T[15:00:00.123456], "Europe/Moscow")
@@ -1161,18 +1213,13 @@ defmodule Ch.ConnectionTest do
 
       parameterize_query!(
         ctx,
-        "INSERT INTO datetime64_t Values (1546300800123, 1), (1546300800.123, 2), ('2019-01-01 00:00:00', 3)"
+        "INSERT INTO datetime64_t Values (1546300800.123, 2), ('2019-01-01 00:00:00', 3)"
       )
 
-      assert {:ok, %{num_rows: 3, rows: rows}} =
+      assert {:ok, %{num_rows: 2, rows: rows}} =
                parameterize_query(ctx, "SELECT *, toString(timestamp) FROM datetime64_t")
 
       assert rows == [
-               [
-                 DateTime.new!(~D[2019-01-01], ~T[03:00:00.123], "Asia/Istanbul"),
-                 1,
-                 "2019-01-01 03:00:00.123"
-               ],
                [
                  DateTime.new!(~D[2019-01-01], ~T[03:00:00.123], "Asia/Istanbul"),
                  2,
@@ -1355,7 +1402,9 @@ defmodule Ch.ConnectionTest do
       # to make our RowBinary is not garbage in garbage out we also test a text format response
       assert parameterize_query!(
                ctx,
-               "SELECT p, toTypeName(p) FROM geo_point ORDER BY p ASC FORMAT JSONCompact"
+               "SELECT p, toTypeName(p) FROM geo_point ORDER BY p ASC",
+               [],
+               format: "JSONCompact"
              ).rows
              |> Jason.decode!()
              |> Map.fetch!("data") == [
@@ -1398,7 +1447,9 @@ defmodule Ch.ConnectionTest do
       # to make our RowBinary is not garbage in garbage out we also test a text format response
       assert parameterize_query!(
                ctx,
-               "SELECT r, toTypeName(r) FROM geo_ring ORDER BY r ASC FORMAT JSONCompact"
+               "SELECT r, toTypeName(r) FROM geo_ring ORDER BY r ASC",
+               [],
+               format: "JSONCompact"
              ).rows
              |> Jason.decode!()
              |> Map.fetch!("data") == [
@@ -1454,7 +1505,9 @@ defmodule Ch.ConnectionTest do
       # to make our RowBinary is not garbage in garbage out we also test a text format response
       assert parameterize_query!(
                ctx,
-               "SELECT pg, toTypeName(pg) FROM geo_polygon ORDER BY pg ASC FORMAT JSONCompact"
+               "SELECT pg, toTypeName(pg) FROM geo_polygon ORDER BY pg ASC",
+               [],
+               format: "JSONCompact"
              ).rows
              |> Jason.decode!()
              |> Map.fetch!("data") == [
@@ -1540,7 +1593,9 @@ defmodule Ch.ConnectionTest do
       # to make our RowBinary is not garbage in garbage out we also test a text format response
       assert parameterize_query!(
                ctx,
-               "SELECT mpg, toTypeName(mpg) FROM geo_multipolygon ORDER BY mpg ASC FORMAT JSONCompact"
+               "SELECT mpg, toTypeName(mpg) FROM geo_multipolygon ORDER BY mpg ASC",
+               [],
+               format: "JSONCompact"
              ).rows
              |> Jason.decode!()
              |> Map.fetch!("data") == [

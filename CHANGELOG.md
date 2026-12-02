@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+## 0.9.4 (2026-12-02)
+
+- Retry pooled queries only when a closed connection is detected before sending. Timeouts and connection closes while reading the response now return errors. https://github.com/plausible/ch/pull/483
+- Expose HTTP status and response headers on `Ch.Error`. https://github.com/plausible/ch/pull/477
+- Expose ClickHouse column type names in `Ch.Result.types` for decoded `RowBinaryWithNamesAndTypes` responses. https://github.com/plausible/ch/pull/476
+- Fix RowBinary encoding of empty `Dynamic` arrays, which omitted the array-length byte and made ClickHouse reject the value (`Serialization is not implemented for type Nothing`). https://github.com/plausible/ch/pull/474
+- Require Ecto 3.15 when Ecto is present. When casting a non-UTC `DateTime`, `Date` and `Date32` keep the local date, while timezone-less `DateTime` and `DateTime64` keep the local date and time. https://github.com/plausible/ch/pull/475
+
+## 0.9.3 (2026-10-15)
+
+- Preserve fractional seconds when Ecto casts `Time64` values; RowBinary encoding applies the declared precision. https://github.com/plausible/ch/pull/469
+- Pad small DateTime64 query parameters https://github.com/plausible/ch/pull/440
+
+## 0.9.2 (2026-08-17)
+
+- Fix type decoding for option-bearing `JSON(...)`, including nested forms such as `Array(JSON(...))`. This could previously make RowBinary queries fail when ClickHouse returned arrays or tuples containing JSON values. https://github.com/plausible/ch/pull/435
+
+## 0.9.1 (2026-08-11)
+
+- Allow Ecto types to cast 128-bit and 256-bit integers from strings. https://github.com/plausible/ch/pull/422
+- Fix `encode_param` for `DateTime` https://github.com/plausible/ch/pull/298
+- Fix malformed pre-epoch fractional `DateTime` query parameter encoding. https://github.com/plausible/ch/pull/409
+- Fix RowBinary `DateTime` encoding to reject timestamps outside the supported Unix timestamp range. https://github.com/plausible/ch/pull/419
+- Fix RowBinary decimal encoding to reject values outside the signed storage range instead of silently wrapping. https://github.com/plausible/ch/pull/421
+- Speed up RowBinary decoding for timezone-less `DateTime`/`DateTime64` and `Time64` values by constructing naive temporal values directly. https://github.com/plausible/ch/pull/398
+- Allow RowBinary encoding for timezone-qualified `DateTime` and `DateTime64` values with non-UTC timezones. https://github.com/plausible/ch/pull/420
+- Fix RowBinary tuple encoding re-normalizing nested types https://github.com/plausible/ch/pull/378
+- Fix RowBinary `Variant` encoding producing invalid iodata for byte-sized and empty values. https://github.com/plausible/ch/pull/423
+- Fix informational HTTP responses such as `100 Continue` crashing `Ch.query/4`. https://github.com/plausible/ch/pull/424
+- Fix case-insensitive HTTP header precedence https://github.com/plausible/ch/pull/425
+- Make `stream_data` available in the development environment so `mix format` can import its formatter configuration https://github.com/plausible/ch/pull/428
+
 ## 0.9.0 (2026-08-08)
 
 - Fix `Time64` RowBinary encoding for precisions below microseconds. https://github.com/plausible/ch/pull/347

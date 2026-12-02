@@ -9,7 +9,11 @@ defmodule Ch do
   * `:username` - Username
   * `:password` - User password
   * `:settings` - Keyword list of ClickHouse settings
-  * `:timeout` - HTTP request/receive timeout in milliseconds
+  * `:timeout` - Timeout in milliseconds for each HTTP receive, defaulting to
+    `15_000` at pool startup. DBConnection separately allows `15_000` ms by
+    default per attempt to acquire and use a pooled connection. Pass `:timeout`
+    to `query/4` or `query!/4` to override the HTTP receive timeout and, when
+    querying a pool, the DBConnection timeout.
   """
   @type common_option ::
           {:database, String.t()}
@@ -41,6 +45,7 @@ defmodule Ch do
 
   See `t:start_option/0` for available options.
   """
+  @doc since: "0.1.0"
   @spec start_link([start_option]) :: GenServer.on_start()
   def start_link(opts \\ []) do
     DBConnection.start_link(Connection, opts)
@@ -51,6 +56,7 @@ defmodule Ch do
 
   See `t:start_option/0` for supported options.
   """
+  @doc since: "0.1.0"
   @spec child_spec([start_option]) :: :supervisor.child_spec()
   def child_spec(opts) do
     DBConnection.child_spec(Connection, opts)
@@ -85,6 +91,7 @@ defmodule Ch do
 
   See `t:query_option/0` for available options.
   """
+  @doc since: "0.1.0"
   @spec query(DBConnection.conn(), iodata, params, [query_option]) ::
           {:ok, Result.t()} | {:error, Exception.t()}
         when params: map | [term] | [row :: [term]] | iodata | Enumerable.t()
@@ -100,6 +107,7 @@ defmodule Ch do
   Runs a query and returns the result or raises `Ch.Error` if
   there was an error. See `query/4`.
   """
+  @doc since: "0.1.0"
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()
         when params: map | [term] | [row :: [term]] | iodata | Enumerable.t()
   def query!(conn, statement, params \\ [], opts \\ []) do
@@ -124,6 +132,8 @@ defmodule Ch do
   if Code.ensure_loaded?(Ecto.ParameterizedType) do
     @behaviour Ecto.ParameterizedType
 
+    @max_integer_string_bytes byte_size("+#{Bitwise.bsl(1, 256) - 1}")
+
     @impl Ecto.ParameterizedType
     def type(:string), do: :string
     def type(:boolean), do: :boolean
@@ -131,7 +141,7 @@ defmodule Ch do
     def type(:date), do: :date
     def type(:date32), do: :date
     def type(:time), do: :time
-    def type({:time64, _p}), do: :time
+    def type({:time64, _p}), do: :time_usec
     def type(:datetime), do: :naive_datetime
     def type({:datetime, _tz}), do: :utc_datetime
     def type({:datetime64, _p}), do: :naive_datetime_usec
@@ -194,7 +204,7 @@ defmodule Ch do
     def cast(value, :date = type), do: Ecto.Type.cast(type, value)
     def cast(value, :date32), do: Ecto.Type.cast(:date, value)
     def cast(value, :time = type), do: Ecto.Type.cast(type, value)
-    def cast(value, {:time64, _p}), do: Ecto.Type.cast(:time, value)
+    def cast(value, {:time64, _p}), do: Ecto.Type.cast(:time_usec, value)
     def cast(value, :datetime), do: Ecto.Type.cast(:naive_datetime, value)
     def cast(value, {:datetime, _tz}), do: Ecto.Type.cast(:utc_datetime, value)
     def cast(value, {:datetime64, _p}), do: Ecto.Type.cast(:naive_datetime_usec, value)
@@ -203,9 +213,14 @@ defmodule Ch do
     def cast(value, :json), do: Ecto.Type.cast(:map, value)
     def cast(value, :dynamic), do: {:ok, value}
 
-    for size <- [8, 16, 32, 64, 128, 256] do
+    for size <- [8, 16, 32, 64] do
       def cast(value, unquote(:"i#{size}")), do: Ecto.Type.cast(:integer, value)
       def cast(value, unquote(:"u#{size}")), do: Ecto.Type.cast(:integer, value)
+    end
+
+    for size <- [128, 256] do
+      def cast(value, unquote(:"i#{size}")), do: cast_large_integer(value)
+      def cast(value, unquote(:"u#{size}")), do: cast_large_integer(value)
     end
 
     for size <- [32, 64] do
@@ -220,7 +235,8 @@ defmodule Ch do
       end
     end
 
-    def cast(value, {:array, type}), do: Ecto.Type.cast({:array, type(type)}, value)
+    def cast(value, {:array, type}), do: cast_array(value, type)
+
     def cast(value, {:nullable, type}), do: cast(value, type)
     def cast(value, {:low_cardinality, type}), do: cast(value, type)
     def cast(value, {:simple_aggregate_function, _name, type}), do: cast(value, type)
@@ -247,7 +263,9 @@ defmodule Ch do
 
     def cast(value, :ipv4) do
       case value do
-        {a, b, c, d} when is_number(a) and is_number(b) and is_number(c) and is_number(d) ->
+        {a, b, c, d}
+        when is_integer(a) and a in 0..255 and is_integer(b) and b in 0..255 and
+               is_integer(c) and c in 0..255 and is_integer(d) and d in 0..255 ->
           {:ok, value}
 
         _ when is_binary(value) ->
@@ -264,8 +282,10 @@ defmodule Ch do
     def cast(value, :ipv6) do
       case value do
         {a, s, d, f, g, h, j, k}
-        when is_number(a) and is_number(s) and is_number(d) and is_number(f) and
-               is_number(g) and is_number(h) and is_number(j) and is_number(k) ->
+        when is_integer(a) and a in 0..65535 and is_integer(s) and s in 0..65535 and
+               is_integer(d) and d in 0..65535 and is_integer(f) and f in 0..65535 and
+               is_integer(g) and g in 0..65535 and is_integer(h) and h in 0..65535 and
+               is_integer(j) and j in 0..65535 and is_integer(k) and k in 0..65535 ->
           {:ok, value}
 
         _ when is_binary(value) ->
@@ -289,6 +309,38 @@ defmodule Ch do
     def cast(value, {:tuple, types}), do: cast_tuple(types, value)
     def cast(value, {:map, key_type, value_type}), do: cast_map(value, key_type, value_type)
     def cast(value, {:variant, types}), do: cast_variant(types, value)
+
+    defp cast_large_integer(value)
+         when is_binary(value) and byte_size(value) <= @max_integer_string_bytes do
+      case Integer.parse(value) do
+        {integer, ""} -> {:ok, integer}
+        _ -> :error
+      end
+    end
+
+    defp cast_large_integer(value), do: Ecto.Type.cast(:integer, value)
+
+    defp cast_array(nil, _type), do: {:ok, nil}
+    defp cast_array(values, type), do: cast_array(values, type, 0, [])
+
+    defp cast_array([value | values], type, index, acc) do
+      case cast(value, type) do
+        {:ok, value} -> cast_array(values, type, index + 1, [value | acc])
+        :error = error -> error
+        {:error, errors} -> {:error, Keyword.update(errors, :source, [index], &[index | &1])}
+      end
+    end
+
+    defp cast_array([], _type, _index, acc), do: {:ok, :lists.reverse(acc)}
+
+    defp cast_array(%_{} = struct, type, index, acc) do
+      case Enumerable.impl_for(struct) do
+        nil -> :error
+        _ -> cast_array(Enum.to_list(struct), type, index, acc)
+      end
+    end
+
+    defp cast_array(_values, _type, _index, _acc), do: :error
 
     defp cast_tuple(types, values) when is_tuple(values) do
       cast_tuple(types, Tuple.to_list(values), [])

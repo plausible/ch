@@ -1,8 +1,13 @@
 defmodule Ch.RowBinaryTest do
   use ExUnit.Case, async: true
+  use ExUnitProperties
   doctest Ch.RowBinary, import: true
   import Ch.RowBinary
   import Bitwise
+
+  defp encode_to_binary(type, value) do
+    type |> encode(value) |> IO.iodata_to_binary()
+  end
 
   test "encode -> decode" do
     spec = [
@@ -105,12 +110,70 @@ defmodule Ch.RowBinaryTest do
   end
 
   describe "encode/2" do
+    test "datetime accepts UInt32 Unix timestamp boundaries" do
+      assert encode(:datetime, ~N[1970-01-01 00:00:00]) == <<0::32-little>>
+      assert encode(:datetime, ~U[1970-01-01 00:00:00Z]) == <<0::32-little>>
+
+      assert encode(:datetime, ~N[2106-02-07 06:28:15]) == <<0xFFFFFFFF::32-little>>
+      assert encode(:datetime, ~U[2106-02-07 06:28:15Z]) == <<0xFFFFFFFF::32-little>>
+    end
+
+    test "datetime rejects values before the Unix epoch" do
+      assert_raise ArgumentError,
+                   "cannot encode 1969-12-31 23:59:59 as DateTime since it's before Unix epoch",
+                   fn -> encode(:datetime, ~N[1969-12-31 23:59:59]) end
+
+      assert_raise ArgumentError,
+                   "cannot encode 1969-12-31 23:59:59Z as DateTime since it's before Unix epoch",
+                   fn -> encode(:datetime, ~U[1969-12-31 23:59:59Z]) end
+    end
+
+    test "datetime rejects values after the maximum Unix timestamp" do
+      assert_raise ArgumentError,
+                   "cannot encode 2106-02-07 06:28:16 as DateTime since it's after the maximum Unix timestamp",
+                   fn -> encode(:datetime, ~N[2106-02-07 06:28:16]) end
+
+      assert_raise ArgumentError,
+                   "cannot encode 2106-02-07 06:28:16Z as DateTime since it's after the maximum Unix timestamp",
+                   fn -> encode(:datetime, ~U[2106-02-07 06:28:16Z]) end
+    end
+
     test "decimal" do
       type = {:decimal32, _scale = 4}
       assert encode(type, Decimal.new("2")) == <<20000::32-little>>
       assert encode(type, Decimal.new("2.66")) == <<26600::32-little>>
       assert encode(type, Decimal.new("2.6666")) == <<26666::32-little>>
       assert encode(type, Decimal.new("2.66666")) == <<26667::32-little>>
+    end
+
+    test "decimal accepts storage boundaries" do
+      for size <- [32, 64, 128, 256] do
+        type = {:"decimal#{size}", _scale = 0}
+        # Smallest and largest signed integers representable by this decimal's storage width.
+        min = -(1 <<< (size - 1))
+        max = (1 <<< (size - 1)) - 1
+
+        assert encode(type, Decimal.new(min)) == <<min::size(size)-little-signed>>
+        assert encode(type, Decimal.new(max)) == <<max::size(size)-little-signed>>
+      end
+    end
+
+    test "decimal rejects values outside storage boundaries" do
+      for size <- [32, 64, 128, 256] do
+        type = {:"decimal#{size}", _scale = 0}
+        # Smallest and largest signed integers representable by this decimal's storage width.
+        min = -(1 <<< (size - 1))
+        max = (1 <<< (size - 1)) - 1
+
+        assert_raise ArgumentError, fn -> encode(type, Decimal.new(min - 1)) end
+        assert_raise ArgumentError, fn -> encode(type, Decimal.new(max + 1)) end
+      end
+
+      assert_raise ArgumentError, fn ->
+        encode({:decimal32, 1}, Decimal.new("214748364.75"))
+      end
+
+      assert_raise ArgumentError, fn -> encode({:decimal, 9, 0}, Decimal.new("4294967296")) end
     end
 
     test "uuid" do
@@ -123,12 +186,131 @@ defmodule Ch.RowBinaryTest do
       assert encode(:uuid, hex) == encode(:uuid, uuid)
     end
 
+    for {type, name, size, max} <- [{:ipv4, "IPv4", 4, 255}, {:ipv6, "IPv6", 8, 65_535}] do
+      test "#{name} rejects invalid components in every position before returning iodata" do
+        type = unquote(type)
+        name = unquote(name)
+        address = List.duplicate(0, unquote(size)) |> List.to_tuple()
+
+        for position <- 0..(unquote(size) - 1),
+            invalid <- [-1, unquote(max) + 1, 1.0, 1.5, "1", :invalid, nil] do
+          invalid_address = put_elem(address, position, invalid)
+          message = "invalid #{name} address: #{inspect(invalid_address)}"
+
+          assert_raise ArgumentError, message, fn -> encode(type, invalid_address) end
+          assert_raise ArgumentError, message, fn -> encode_row([invalid_address], [name]) end
+          assert_raise ArgumentError, message, fn -> encode_rows([[invalid_address]], [name]) end
+        end
+      end
+
+      test "#{name} rejects malformed tuple lengths" do
+        for size <- [0, 1, unquote(size) - 1, unquote(size) + 1] do
+          address = List.duplicate(0, size) |> List.to_tuple()
+
+          assert_raise ArgumentError,
+                       "invalid #{unquote(name)} address: #{inspect(address)}",
+                       fn ->
+                         encode_rows([[address]], [unquote(name)])
+                       end
+        end
+      end
+
+      test "#{name} preserves component boundaries and nil defaults" do
+        min = List.duplicate(0, unquote(size)) |> List.to_tuple()
+        max = List.duplicate(unquote(max), unquote(size)) |> List.to_tuple()
+        rows = [[min], [max]]
+        types = [unquote(name)]
+
+        assert rows |> encode_rows(types) |> IO.iodata_to_binary() |> decode_rows(types) == rows
+        assert encode_to_binary(unquote(type), nil) == encode_to_binary(unquote(type), min)
+
+        for position <- 0..(unquote(size) - 1), value <- [0, unquote(max)] do
+          address = put_elem(min, position, value)
+          assert decode_rows(encode_to_binary(unquote(type), address), types) == [[address]]
+        end
+      end
+
+      test "#{name} preserves nested values and rejects nested invalid addresses" do
+        name = unquote(name)
+        min = List.duplicate(0, unquote(size)) |> List.to_tuple()
+        max = List.duplicate(unquote(max), unquote(size)) |> List.to_tuple()
+        invalid = put_elem(min, unquote(size) - 1, unquote(max) + 1)
+
+        cases = [
+          {"Array(#{name})", [min, max], [min, invalid]},
+          {"Array(Nullable(#{name}))", [min, nil, max], [nil, invalid]},
+          {"Tuple(#{name})", {max}, {invalid}},
+          {"Map(String, #{name})", %{"ip" => max}, %{"ip" => invalid}},
+          {"LowCardinality(#{name})", max, invalid},
+          {"SimpleAggregateFunction(any, #{name})", max, invalid}
+        ]
+
+        for {type, value, invalid_value} <- cases do
+          encoded = encode_rows([[value]], [type]) |> IO.iodata_to_binary()
+          assert decode_rows(encoded, [type]) == [[value]]
+
+          assert_raise ArgumentError, "invalid #{name} address: #{inspect(invalid)}", fn ->
+            encode_rows([[invalid_value]], [type])
+          end
+        end
+      end
+    end
+
+    test "IPv6 preserves its 16-byte binary representation" do
+      bytes = <<0x2001::16, 0xDB8::16, 0::16, 1::16, 0xFFFF::16, 0x8000::16, 0::16, 1::16>>
+      address = {0x2001, 0xDB8, 0, 1, 0xFFFF, 0x8000, 0, 1}
+
+      assert encode(:ipv6, bytes) == bytes
+      assert encode_to_binary(:ipv6, address) == bytes
+
+      assert decode_rows(IO.iodata_to_binary(encode_rows([[bytes]], ["IPv6"])), ["IPv6"]) ==
+               [[address]]
+    end
+
+    test "IP strings and charlists cast to encodable addresses" do
+      for {name, text, address} <- [
+            {"IPv4", "127.0.0.1", {127, 0, 0, 1}},
+            {"IPv6", "2001:db8::1", {0x2001, 0xDB8, 0, 0, 0, 0, 0, 1}}
+          ],
+          input <- [text, to_charlist(text)] do
+        type = Ecto.ParameterizedType.init(Ch, type: name)
+        assert {:ok, ^address} = Ecto.Type.cast(type, input)
+        encoded = encode_rows([[address]], [name]) |> IO.iodata_to_binary()
+        assert decode_rows(encoded, [name]) == [[address]]
+      end
+    end
+
     test "map" do
       assert encode({:map, :string, :string}, []) == 0
-      assert IO.iodata_to_binary(encode({:map, :string, :string}, %{})) == <<0>>
+      assert encode_to_binary({:map, :string, :string}, %{}) == <<0>>
 
       assert encode({:map, :string, :string}, %{"hello" => "world"}) ==
                encode({:map, :string, :string}, [{"hello", "world"}])
+    end
+
+    test "variants always produce valid iodata" do
+      cases = [
+        {{:variant, [:string, :u8]}, 7, <<1, 7>>},
+        {{:variant, [:i8]}, 7, <<0, 7>>},
+        {{:variant, [:boolean]}, true, <<0, 1>>},
+        {{:variant, [{:enum8, %{"one" => 1}}]}, "one", <<0, 1>>},
+        {{:variant, [{:array, :u8}]}, [], <<0, 0>>},
+        {{:variant, [{:map, :u8, :u8}]}, [], <<0, 0>>}
+      ]
+
+      for {type, value, expected} <- cases do
+        assert encode_to_binary(type, value) == expected
+      end
+    end
+
+    test "tuple with normalized nested types round-trips" do
+      dt = ~U[2026-01-02 03:04:05.123Z]
+      encoded = IO.iodata_to_binary(encode_rows([[{dt}]], ["Tuple(DateTime64(3, 'UTC'))"]))
+      assert decode_rows(encoded, ["Tuple(DateTime64(3, 'UTC'))"]) == [[{dt}]]
+
+      time = ~T[03:04:05.123456]
+      encoded = IO.iodata_to_binary(encode_rows([[{time}]], ["Tuple(Time64(6))"]))
+      assert decode_rows(encoded, ["Tuple(Time64(6))"]) == [[{time}]]
     end
 
     test "nil" do
@@ -150,7 +332,12 @@ defmodule Ch.RowBinaryTest do
       assert encode(:date, nil) == <<0, 0>>
       assert encode(:date32, nil) == <<0, 0, 0, 0>>
       assert encode(:datetime, nil) == <<0, 0, 0, 0>>
+      assert encode({:datetime, "Europe/Vienna"}, nil) == <<0, 0, 0, 0>>
       assert encode({:datetime64, :microsecond}, nil) == <<0, 0, 0, 0, 0, 0, 0, 0>>
+
+      assert encode({:datetime64, :microsecond, "Europe/Vienna"}, nil) ==
+               <<0, 0, 0, 0, 0, 0, 0, 0>>
+
       assert encode(:uuid, nil) == <<0::128>>
       assert encode({:decimal32, _scale = 4}, nil) == <<0::32>>
       assert encode({:decimal64, _scale = 4}, nil) == <<0::64>>
@@ -321,6 +508,23 @@ defmodule Ch.RowBinaryTest do
       assert decode_rows(<<1, 2>>, [:u8, :u8]) == [[1, 2]]
     end
 
+    test "Dynamic empty array includes the array length byte" do
+      encoded = encode_rows([[[]]], ["Dynamic"]) |> IO.iodata_to_binary()
+      assert encoded == <<0x1E, 0x00, 0x00>>
+      assert decode_rows(encoded, ["Dynamic"]) == [[[]]]
+    end
+
+    test "Dynamic empty array before another column does not consume its bytes" do
+      encoded = encode_rows([[[], "x"]], ["Dynamic", "String"]) |> IO.iodata_to_binary()
+      assert decode_rows(encoded, ["Dynamic", "String"]) == [[[], "x"]]
+    end
+
+    test "Dynamic truncated two-byte empty array payload reports incomplete data" do
+      assert_raise ArgumentError, ~r/incomplete RowBinary data/, fn ->
+        decode_rows(<<0x1E, 0x00>>, ["Dynamic"])
+      end
+    end
+
     test "rejects invalid Variant type indexes" do
       assert_raise ArgumentError, "invalid Variant type index: 2", fn ->
         decode_rows(<<2>>, ["Variant(String, UInt32)"])
@@ -383,11 +587,30 @@ defmodule Ch.RowBinaryTest do
         assert decode_header(chunk) == :more
       end
 
-      assert {:ok, ["col1", "col2", "col3"], types = [:u8, :string, :u64], rest} =
+      assert {:ok, ["col1", "col2", "col3"], types = ["UInt8", "String", "UInt64"], rest} =
                decode_header(header <> rows)
 
-      assert {rows, "", nil} = decode_rows_continue(rest, types, nil)
+      assert {rows, "", nil} = decode_rows_continue(rest, decoding_types(types), nil)
       assert rows == [[1, "a", 100], [2, "b", 101]]
+    end
+
+    test "long column names and types do not retain the row payload" do
+      name = String.duplicate("column_name_", 10)
+
+      type =
+        "Tuple(customer_account_internal_identifier UInt64, authorization_code_internal_identifier UInt32)"
+
+      header = encode_names_and_types([name], [type])
+      row = IO.iodata_to_binary(encode_row([{1, 2}], [type]))
+      rows = :binary.copy(row, 10_000)
+
+      assert {:ok, [decoded_name], [decoded_type], ^rows} =
+               decode_header(IO.iodata_to_binary([header, rows]))
+
+      assert decoded_name == name
+      assert :binary.referenced_byte_size(decoded_name) == byte_size(decoded_name)
+      assert decoded_type == type
+      assert :binary.referenced_byte_size(decoded_type) == byte_size(decoded_type)
     end
   end
 
@@ -604,6 +827,14 @@ defmodule Ch.RowBinaryTest do
              ]
     end
 
+    property "naive datetime matches Unix conversion" do
+      check all seconds <- uint32_seconds() do
+        expected = seconds |> DateTime.from_unix!() |> DateTime.to_naive()
+
+        assert decode_rows(<<seconds::32-little>>, ["DateTime"]) == [[expected]]
+      end
+    end
+
     test "datetime64" do
       types = [
         "DateTime64(0)",
@@ -649,6 +880,24 @@ defmodule Ch.RowBinaryTest do
                  DateTime.new!(~D[2042-12-31], ~T[23:59:59.987654], "Asia/Tokyo")
                ]
              ]
+    end
+
+    test "datetime64 before the Unix epoch" do
+      assert decode_rows(<<-1::64-little-signed>>, ["DateTime64(3)"]) ==
+               [[~N[1969-12-31 23:59:59.999]]]
+
+      assert decode_rows(<<-1::64-little-signed>>, ["DateTime64(9)"]) ==
+               [[~N[1969-12-31 23:59:59.999999]]]
+    end
+
+    property "naive datetime64 matches Unix conversion across all precisions" do
+      check all {precision, ticks} <- datetime64_ticks(), max_runs: 250 do
+        time_unit = Integer.pow(10, precision)
+        type = "DateTime64(#{precision})"
+        expected = ticks |> DateTime.from_unix!(time_unit) |> DateTime.to_naive()
+
+        assert decode_rows(<<ticks::64-little-signed>>, [type]) == [[expected]]
+      end
     end
 
     test "integers" do
@@ -781,7 +1030,9 @@ defmodule Ch.RowBinaryTest do
 
       rows = [
         ["hello", 1],
-        [3.14, Date.utc_today()]
+        [3.14, Date.utc_today()],
+        [[], "hello"],
+        [[], []]
       ]
 
       assert rows |> encode_rows(types) |> byte_by_byte(types) == rows
@@ -801,6 +1052,31 @@ defmodule Ch.RowBinaryTest do
                [long_string, long_binary],
                [long_string <> "b", long_binary <> <<0xB>>]
              ]
+    end
+  end
+
+  defp uint32_seconds do
+    one_of([
+      member_of([0, 1, 86_399, 86_400, 0xFFFFFFFF]),
+      integer(0..0xFFFFFFFF)
+    ])
+  end
+
+  defp datetime64_ticks do
+    gen all precision <- integer(0..9),
+            seconds <-
+              one_of([
+                member_of([-2_208_988_800, -2, -1, 0, 1, 4_102_444_800]),
+                integer(-2_208_988_800..4_102_444_800)
+              ]),
+            nanoseconds <-
+              one_of([
+                member_of([0, 1, 999, 1_000, 999_999, 1_000_000, 999_999_999]),
+                integer(0..999_999_999)
+              ]) do
+      time_unit = Integer.pow(10, precision)
+      ticks = seconds * time_unit + div(nanoseconds * time_unit, 1_000_000_000)
+      {precision, ticks}
     end
   end
 end
