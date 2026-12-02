@@ -3,6 +3,7 @@ defmodule Ch.Connection do
   use DBConnection
   require Logger
   alias Ch.{Error, Query, Result, RowBinary}
+  alias Ch.Connection.Options
   alias Mint.HTTP1, as: HTTP
 
   @user_agent "ch/" <> Mix.Project.config()[:version]
@@ -10,8 +11,10 @@ defmodule Ch.Connection do
   @typep conn :: HTTP.t()
 
   @impl true
-  @spec connect([Ch.start_option()]) :: {:ok, conn} | {:error, Error.t() | Mint.Types.error()}
+  @spec connect([Ch.start_option()]) ::
+          {:ok, conn} | {:error, ArgumentError.t() | Error.t() | Mint.Types.error()}
   def connect(opts) do
+    opts = Options.normalize!(opts)
     scheme = String.to_existing_atom(opts[:scheme] || "http")
     address = opts[:hostname] || "localhost"
     port = opts[:port] || 8123

@@ -1,6 +1,7 @@
 defmodule Ch do
   @moduledoc "Minimal HTTP ClickHouse client."
   alias Ch.{Connection, Query, Result}
+  alias Ch.Connection.Options
 
   @typedoc """
   Options shared by both connection startup and query execution.
@@ -29,36 +30,48 @@ defmodule Ch do
 
   * `:scheme` - HTTP scheme, defaults to `"http"`
   * `:hostname` - server hostname, defaults to `"localhost"`
-  * `:port` - HTTP port, defaults to `8123`
+  * `:port` - HTTP port as an integer from `1` to `65535`, defaults to `8123` without a URL
+  * `:url` - HTTP or HTTPS endpoint with an optional port and trailing slash.
+    The URL defaults to port `80` for HTTP or `443` for HTTPS. Explicit `:scheme`,
+    `:hostname`, and `:port` values override the corresponding URL values. Set
+    credentials, database, and settings with their keyword options.
   * `:transport_opts` - options to be given to the transport being used. See `Mint.HTTP1.connect/4` for more info
   """
   @type start_option ::
           common_option
           | {:scheme, String.t()}
           | {:hostname, String.t()}
-          | {:port, :inet.port_number()}
+          | {:port, 1..65535 | nil}
+          | {:url, String.t() | nil}
           | {:transport_opts, [:gen_tcp.connect_option() | :ssl.tls_client_option()]}
           | DBConnection.start_option()
 
   @doc """
   Start the connection pool process.
 
+  Unrecognized startup keys raise `ArgumentError`.
+  Without a `:configure` callback, invalid `:port` and `:url` values raise
+  `ArgumentError` before the pool starts. When `:configure` is supplied, the port
+  and URL are checked on each connection attempt using the callback's result.
+
   See `t:start_option/0` for available options.
   """
   @doc since: "0.1.0"
   @spec start_link([start_option]) :: GenServer.on_start()
   def start_link(opts \\ []) do
+    Options.validate_start!(opts)
     DBConnection.start_link(Connection, opts)
   end
 
   @doc """
   Returns a supervisor child specification for a connection pool.
 
-  See `t:start_option/0` for supported options.
+  Uses the same options and validation as `start_link/1`.
   """
   @doc since: "0.1.0"
   @spec child_spec([start_option]) :: :supervisor.child_spec()
   def child_spec(opts) do
+    Options.validate_start!(opts)
     DBConnection.child_spec(Connection, opts)
   end
 

@@ -46,6 +46,12 @@ defaults = [
 {:ok, pid} = Ch.start_link(defaults)
 ```
 
+You can also pass an HTTP or HTTPS endpoint URL.
+
+```elixir
+{:ok, pid} = Ch.start_link(url: "http://localhost:8123")
+```
+
 #### Select rows
 
 ```elixir
