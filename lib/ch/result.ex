@@ -17,6 +17,11 @@ defmodule Ch.Result do
     * `:num_rows` - The number of fetched or affected rows
     * `:headers` - The HTTP response headers
     * `:data` - The raw iodata from the response
+
+  For decoded `RowBinaryWithNamesAndTypes` responses, the strings in `:columns`
+  and `:types` are copied from the response buffer. Some binary values in
+  `:rows` can share the backing buffer. Use `:binary.copy/1` on binary values
+  you plan to keep after discarding the result.
   """
   @type t :: %__MODULE__{
           command: Ch.Query.command() | nil,
