@@ -329,6 +329,23 @@ defmodule Ch.EctoTypeTest do
     assert {:ok, ~D[2001-01-01]} = Ecto.Type.load(type, ~D[2001-01-01])
   end
 
+  test "casting a non-UTC DateTime preserves local date and time for timezone-less types" do
+    utc = ~U[2026-01-01 17:30:00.123456Z]
+    datetime = DateTime.shift_zone!(utc, "Asia/Taipei")
+
+    for {name, expected} <- [
+          {"Date", ~D[2026-01-02]},
+          {"Date32", ~D[2026-01-02]},
+          {"DateTime", ~N[2026-01-02 01:30:00]},
+          {"DateTime64(6)", ~N[2026-01-02 01:30:00.123456]},
+          {"DateTime('UTC')", DateTime.truncate(utc, :second)},
+          {"DateTime64(6, 'UTC')", utc}
+        ] do
+      type = Ecto.ParameterizedType.init(Ch, type: name)
+      assert Ecto.Type.cast(type, datetime) == {:ok, expected}, "unexpected cast for #{name}"
+    end
+  end
+
   test "Time" do
     assert {:parameterized, {Ch, :time}} = type = Ecto.ParameterizedType.init(Ch, type: "Time")
 

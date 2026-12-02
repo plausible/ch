@@ -587,11 +587,30 @@ defmodule Ch.RowBinaryTest do
         assert decode_header(chunk) == :more
       end
 
-      assert {:ok, ["col1", "col2", "col3"], types = [:u8, :string, :u64], rest} =
+      assert {:ok, ["col1", "col2", "col3"], types = ["UInt8", "String", "UInt64"], rest} =
                decode_header(header <> rows)
 
-      assert {rows, "", nil} = decode_rows_continue(rest, types, nil)
+      assert {rows, "", nil} = decode_rows_continue(rest, decoding_types(types), nil)
       assert rows == [[1, "a", 100], [2, "b", 101]]
+    end
+
+    test "long column names and types do not retain the row payload" do
+      name = String.duplicate("column_name_", 10)
+
+      type =
+        "Tuple(customer_account_internal_identifier UInt64, authorization_code_internal_identifier UInt32)"
+
+      header = encode_names_and_types([name], [type])
+      row = IO.iodata_to_binary(encode_row([{1, 2}], [type]))
+      rows = :binary.copy(row, 10_000)
+
+      assert {:ok, [decoded_name], [decoded_type], ^rows} =
+               decode_header(IO.iodata_to_binary([header, rows]))
+
+      assert decoded_name == name
+      assert :binary.referenced_byte_size(decoded_name) == byte_size(decoded_name)
+      assert decoded_type == type
+      assert :binary.referenced_byte_size(decoded_type) == byte_size(decoded_type)
     end
   end
 

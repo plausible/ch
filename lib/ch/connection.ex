@@ -125,10 +125,11 @@ defmodule Ch.Connection do
     timeout = timeout(conn, opts)
 
     with {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
-         {:ok, conn, columns, headers, reader} <- recv_declare(conn, decode, timeout) do
+         {:ok, conn, columns, types, headers, reader} <- recv_declare(conn, decode, timeout) do
       result = %Result{
         command: command,
         columns: columns,
+        types: types,
         rows: [],
         num_rows: 0,
         headers: headers,
@@ -151,8 +152,8 @@ defmodule Ch.Connection do
     case HTTP.recv(conn, 0, timeout) do
       {:ok, conn, responses} ->
         case handle_recv_declare(responses, acc) do
-          {:ok, columns, headers, reader} ->
-            {:ok, conn, columns, headers, reader}
+          {:ok, columns, types, headers, reader} ->
+            {:ok, conn, columns, types, headers, reader}
 
           {:more, acc} ->
             recv_declare_continue(conn, acc, timeout)
@@ -182,7 +183,7 @@ defmodule Ch.Connection do
     else
       _ ->
         reader = %{decode: false, responses: responses}
-        {:ok, _columns = nil, headers, reader}
+        {:ok, _columns = nil, _types = nil, headers, reader}
     end
   end
 
@@ -191,8 +192,14 @@ defmodule Ch.Connection do
 
     case RowBinary.decode_header(buffer) do
       {:ok, names, types, buffer} ->
-        reader = %{buffer: buffer, types: types, state: nil, responses: responses}
-        {:ok, names, acc.headers, reader}
+        reader = %{
+          buffer: buffer,
+          types: RowBinary.decoding_types(types),
+          state: nil,
+          responses: responses
+        }
+
+        {:ok, names, types, acc.headers, reader}
 
       :more ->
         handle_recv_declare(responses, %{acc | buffer: buffer})

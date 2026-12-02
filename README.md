@@ -279,6 +279,12 @@ To get raw binary from `String` columns use `:binary` type that skips UTF-8 chec
   Ch.query!(pid, "SELECT * FROM ch_utf8", [], types: [:binary])
 ```
 
+#### Binary references in RowBinary
+
+Some decoded row values, including `FixedString` and raw `:binary` values, can share the response buffer. Keeping one of these values can keep the entire backing buffer alive after you discard the result or stream chunk.
+
+Use `:binary.copy(value)` on binary values you keep in a cache or a long-lived process. Ch copies column names and type names when it decodes the header.
+
 #### Timezones in RowBinary
 
 Decoding non-UTC datetimes like `DateTime('Asia/Taipei')` requires a [timezone database.](https://hexdocs.pm/elixir/DateTime.html#module-time-zone-database)
