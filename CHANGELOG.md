@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Expose HTTP status and response headers on `Ch.Error` so callers can read values such as `Retry-After`. Fully collected responses include trailers in their headers. https://github.com/plausible/ch/pull/477
+- Expose HTTP status and response headers on `Ch.Error`. Fully collected responses include trailers in their headers. https://github.com/plausible/ch/pull/477
 - Fix RowBinary encoding of empty `Dynamic` arrays, which omitted the array-length byte and made ClickHouse reject the value (`Serialization is not implemented for type Nothing`). https://github.com/plausible/ch/pull/474
 
 ## 0.9.3 (2026-10-15)
