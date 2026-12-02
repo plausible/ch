@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use DBConnection's checkout deadline for query and stream I/O. Set `:timeout` on the query when calling through a pool, or on the outer checkout when reusing a checked-out connection. The pool's `:timeout` applies to the startup handshake and idle pings. https://github.com/plausible/ecto_ch/issues/266
+
 ## 0.9.4 (2026-12-02)
 
 - Retry pooled queries only when a closed connection is detected before sending. Timeouts and connection closes while reading the response now return errors. https://github.com/plausible/ch/pull/483

@@ -20,6 +20,7 @@ defmodule Ch.Connection do
     with {:ok, conn} <- HTTP.connect(scheme, address, port, mint_opts) do
       conn =
         conn
+        |> HTTP.put_private(:scheme, scheme)
         |> HTTP.put_private(:timeout, opts[:timeout] || :timer.seconds(15))
         |> maybe_put_private(:database, opts[:database])
         |> maybe_put_private(:username, opts[:username])
@@ -29,35 +30,31 @@ defmodule Ch.Connection do
       handshake = Query.build("select 1, version()")
       params = DBConnection.Query.encode(handshake, _params = [], _opts = [])
 
-      case handle_execute(handshake, params, _opts = [], conn) do
-        {:ok, handshake, responses, conn} ->
-          case DBConnection.Query.decode(handshake, responses, _opts = []) do
-            %Result{rows: [[1, version]]} ->
-              conn =
-                if parse_version(version) >= parse_version("24.10") do
-                  settings =
-                    HTTP.get_private(conn, :settings, [])
-                    |> Keyword.put_new(:input_format_binary_read_json_as_string, 1)
-                    |> Keyword.put_new(:output_format_binary_write_json_as_string, 1)
+      with {:ok, conn} <- ensure_connected(conn),
+           {:ok, conn, responses} <- request_query(conn, params, [], startup_timeout(conn)) do
+        case DBConnection.Query.decode(handshake, responses, _opts = []) do
+          %Result{rows: [[1, version]]} ->
+            conn =
+              if parse_version(version) >= parse_version("24.10") do
+                settings =
+                  HTTP.get_private(conn, :settings, [])
+                  |> Keyword.put_new(:input_format_binary_read_json_as_string, 1)
+                  |> Keyword.put_new(:output_format_binary_write_json_as_string, 1)
 
-                  HTTP.put_private(conn, :settings, settings)
-                else
-                  conn
-                end
+                HTTP.put_private(conn, :settings, settings)
+              else
+                conn
+              end
 
-              {:ok, conn}
+            {:ok, conn}
 
-            result ->
-              {:ok, _conn} = HTTP.close(conn)
-              reason = Error.exception("unexpected result for '#{handshake}': #{inspect(result)}")
-              {:error, reason}
-          end
-
-        {:error, reason, conn} ->
-          {:ok, _conn} = HTTP.close(conn)
-          {:error, reason}
-
-        {disconnect, reason, conn} when disconnect in [:disconnect, :disconnect_and_retry] ->
+          result ->
+            {:ok, _conn} = HTTP.close(conn)
+            reason = Error.exception("unexpected result for '#{handshake}': #{inspect(result)}")
+            {:error, reason}
+        end
+      else
+        {tag, reason, conn} when tag in [:error, :disconnect, :disconnect_and_retry] ->
           {:ok, _conn} = HTTP.close(conn)
           {:error, reason}
       end
@@ -82,7 +79,7 @@ defmodule Ch.Connection do
   def ping(conn) do
     headers = [{"user-agent", @user_agent}]
 
-    case request(conn, "GET", "/ping", headers, _body = "", _opts = []) do
+    case request(conn, "GET", "/ping", headers, _body = "", startup_timeout(conn)) do
       {:ok, conn, _response} -> {:ok, conn}
       {:error, error, conn} -> {:disconnect, error, conn}
       {:disconnect, _error, _conn} = disconnect -> disconnect
@@ -122,11 +119,10 @@ defmodule Ch.Connection do
 
     path = path(conn, query_params, opts)
     headers = headers(conn, extra_headers, opts)
-    timeout = timeout(conn, opts)
 
     with {:ok, conn} <- ensure_connected(conn),
          {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
-         {:ok, conn, columns, types, headers, reader} <- recv_declare(conn, decode, timeout) do
+         {:ok, conn, columns, types, headers, reader} <- recv_declare(conn, decode) do
       result = %Result{
         command: command,
         columns: columns,
@@ -145,23 +141,23 @@ defmodule Ch.Connection do
     end
   end
 
-  defp recv_declare(conn, decode, timeout) do
+  defp recv_declare(conn, decode) do
     acc = %{decode: decode, step: :status, buffer: [], headers: []}
-    recv_declare_continue(conn, acc, timeout)
+    recv_declare_continue(conn, acc)
   end
 
-  defp recv_declare_continue(conn, acc, timeout) do
-    case HTTP.recv(conn, 0, timeout) do
+  defp recv_declare_continue(conn, acc) do
+    case HTTP.recv(conn, 0, :infinity) do
       {:ok, conn, responses} ->
         case handle_recv_declare(responses, acc) do
           {:ok, columns, types, headers, reader} ->
             {:ok, conn, columns, types, headers, reader}
 
           {:more, acc} ->
-            recv_declare_continue(conn, acc, timeout)
+            recv_declare_continue(conn, acc)
 
           :error ->
-            with {:ok, conn, [status, headers | data]} <- recv_all(conn, timeout, responses) do
+            with {:ok, conn, [status, headers | data]} <- recv_all(conn, :infinity, responses) do
               {:error, Error.new(status, headers, data), conn}
             end
         end
@@ -216,11 +212,19 @@ defmodule Ch.Connection do
   defp maybe_concat_buffer([], data), do: data
 
   @impl DBConnection
-  def handle_fetch(query, %Result{} = result, opts, {conn, reader}) do
-    case reader do
-      %{responses: []} ->
-        handle_fetch_recv(query, result, opts, conn, reader)
+  def handle_fetch(_query, %Result{} = result, _opts, {conn, reader}) do
+    fetch(result, conn, reader)
+  end
 
+  defp fetch(result, conn, %{responses: []} = reader) do
+    case HTTP.recv(conn, 0, :infinity) do
+      {:ok, conn, responses} -> fetch(result, conn, %{reader | responses: responses})
+      {:error, conn, reason, _responses} -> {:disconnect, reason, conn}
+    end
+  end
+
+  defp fetch(%Result{} = result, conn, reader) do
+    case reader do
       %{decode: false, responses: responses} ->
         case responses do
           [{:data, _ref, data} | responses] ->
@@ -246,19 +250,6 @@ defmodule Ch.Connection do
             reader = %{reader | responses: []}
             {:halt, result, {conn, reader}}
         end
-    end
-  end
-
-  defp handle_fetch_recv(query, result, opts, conn, reader) do
-    timeout = timeout(conn, opts)
-
-    case HTTP.recv(conn, 0, timeout) do
-      {:ok, conn, responses} ->
-        reader = %{reader | responses: responses}
-        handle_fetch(query, result, opts, {conn, reader})
-
-      {:error, conn, reason, _responses} ->
-        {:disconnect, reason, conn}
     end
   end
 
@@ -324,12 +315,12 @@ defmodule Ch.Connection do
     end
   end
 
-  defp execute(%Query{} = query, {:stream, ref, body}, opts, conn) do
+  defp execute(%Query{} = query, {:stream, ref, body}, _opts, conn) do
     case HTTP.stream_request_body(conn, ref, body) do
       {:ok, conn} ->
         case body do
           :eof ->
-            with {:ok, conn, responses} <- receive_full_response(conn, timeout(conn, opts)) do
+            with {:ok, conn, responses} <- receive_full_response(conn, :infinity) do
               {:ok, query, responses, conn}
             end
 
@@ -342,36 +333,19 @@ defmodule Ch.Connection do
     end
   end
 
-  defp execute(%Query{command: :insert} = query, params, opts, conn) do
-    {query_params, extra_headers, body} = params
-
+  defp execute(%Query{command: :insert} = query, {query_params, extra_headers, body}, opts, conn)
+       when is_function(body, 2) do
     path = path(conn, query_params, opts)
     headers = headers(conn, extra_headers, opts)
 
-    result =
-      if is_function(body, 2) do
-        request_chunked(conn, "POST", path, headers, body, opts)
-      else
-        request(conn, "POST", path, headers, body, opts)
-      end
-
-    case result do
-      {:ok, conn, responses} -> {:ok, query, responses, conn}
-      {:error, _reason, _conn} = client_error -> client_error
-      {:disconnect, _reason, _conn} = disconnect -> disconnect
+    with {:ok, conn, responses} <- request_chunked(conn, path, headers, body) do
+      {:ok, query, responses, conn}
     end
   end
 
   defp execute(query, params, opts, conn) do
-    {query_params, extra_headers, body} = params
-
-    path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
-
-    case request(conn, "POST", path, headers, body, opts) do
-      {:ok, conn, responses} -> {:ok, query, responses, conn}
-      {:error, _reason, _conn} = client_error -> client_error
-      {:disconnect, _reason, _conn} = disconnect -> disconnect
+    with {:ok, conn, responses} <- request_query(conn, params, opts, :infinity) do
+      {:ok, query, responses, conn}
     end
   end
 
@@ -380,31 +354,43 @@ defmodule Ch.Connection do
     disconnect(error, conn)
   end
 
-  def disconnect(_error, conn) do
+  def disconnect(error, conn) do
+    if match?(%DBConnection.ConnectionError{}, error) and
+         HTTP.get_private(conn, :scheme) == :https do
+      # A graceful TLS close can wait for the peer and leave the caller blocked in recv.
+      _ = :ssl.shutdown(HTTP.get_socket(conn), :read_write)
+    end
+
     {:ok = ok, _conn} = HTTP.close(conn)
     ok
   end
 
   @typep response :: Mint.Types.status() | Mint.Types.headers() | binary
 
-  @spec request(conn, binary, binary, Mint.Types.headers(), iodata, [Ch.query_option()]) ::
+  defp request_query(conn, {query_params, extra_headers, body}, opts, timeout) do
+    path = path(conn, query_params, opts)
+    headers = headers(conn, extra_headers, opts)
+    request(conn, "POST", path, headers, body, timeout)
+  end
+
+  @spec request(conn, binary, binary, Mint.Types.headers(), iodata, timeout()) ::
           {:ok, conn, [response]}
           | {:error, Error.t(), conn}
           | {:disconnect, Mint.Types.error(), conn}
-  defp request(conn, method, path, headers, body, opts) do
+  defp request(conn, method, path, headers, body, timeout) do
     with {:ok, conn, _ref} <- send_request(conn, method, path, headers, body) do
-      receive_full_response(conn, timeout(conn, opts))
+      receive_full_response(conn, timeout)
     end
   end
 
-  @spec request_chunked(conn, binary, binary, Mint.Types.headers(), Enumerable.t(), Keyword.t()) ::
+  @spec request_chunked(conn, binary, Mint.Types.headers(), Enumerable.t()) ::
           {:ok, conn, [response]}
           | {:error, Error.t(), conn}
           | {:disconnect, Mint.Types.error(), conn}
-  def request_chunked(conn, method, path, headers, stream, opts) do
-    with {:ok, conn, ref} <- send_request(conn, method, path, headers, :stream),
+  defp request_chunked(conn, path, headers, stream) do
+    with {:ok, conn, ref} <- send_request(conn, "POST", path, headers, :stream),
          {:ok, conn} <- stream_body(conn, ref, stream),
-         do: receive_full_response(conn, timeout(conn, opts))
+         do: receive_full_response(conn, :infinity)
   end
 
   @spec stream_body(conn, Mint.Types.request_ref(), Enumerable.t()) ::
@@ -485,8 +471,7 @@ defmodule Ch.Connection do
   defp maybe_put_private(conn, _k, nil), do: conn
   defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)
 
-  defp timeout(conn), do: HTTP.get_private(conn, :timeout)
-  defp timeout(conn, opts), do: Keyword.get(opts, :timeout) || timeout(conn)
+  defp startup_timeout(conn), do: HTTP.get_private(conn, :timeout)
 
   defp settings(conn, opts) do
     default_settings = HTTP.get_private(conn, :settings, [])
