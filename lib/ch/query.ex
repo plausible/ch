@@ -207,7 +207,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     acc =
       add_multipart_part(
         acc,
-        "param_" <> URI.encode_www_form(name),
+        "param_" <> URI.encode_www_form(to_string(name)),
         encode_param(value),
         boundary
       )

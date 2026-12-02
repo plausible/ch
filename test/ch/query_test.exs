@@ -64,6 +64,13 @@ defmodule Ch.QueryTest do
       assert IO.iodata_to_binary(body) =~ ~s(name="query"\r\n\r\n#{statement}\r\n)
     end
 
+    test "accepts atom parameter names, as the URL does" do
+      query = Query.build("select {a:String}", multipart: true)
+
+      assert {[], _headers, body} = DBConnection.Query.encode(query, %{a: "x"}, [])
+      assert IO.iodata_to_binary(body) =~ ~s(name="param_a"\r\n\r\nx\r\n)
+    end
+
     test "keeps a statement without parameters as the plain body" do
       statement = "select 1"
 
