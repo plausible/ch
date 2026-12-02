@@ -65,9 +65,8 @@ jobs:
       - name: Restore deps cache
         uses: actions/cache@v6
         with:
-          path: |
-            deps
-            _build
+          # Mix can load stale consolidated protocols from a cached _build after an Elixir upgrade.
+          path: deps
           key: test-${{ steps.beam.outputs.elixir-version }}-${{ github.head_ref || github.ref }}-${{ hashFiles('**/mix.lock') }}
           restore-keys: |
             test-${{ steps.beam.outputs.elixir-version }}-${{ github.head_ref || github.ref }}-
