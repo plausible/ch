@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expose the ClickHouse error name and query ID on `Ch.Error`, and add `Ch.Error.name/1`, `Ch.Error.header/2`, and `Ch.Error.kind/1`.
+
 ## 0.9.4 (2026-12-02)
 
 - Retry pooled queries only when a closed connection is detected before sending. Timeouts and connection closes while reading the response now return errors. https://github.com/plausible/ch/pull/483

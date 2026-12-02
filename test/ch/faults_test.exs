@@ -34,8 +34,10 @@ defmodule Ch.FaultsTest do
 
       log =
         capture_async_log(fn ->
-          assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
+          assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout} = error} =
                    Ch.query(conn, "select 1 + 1", [], query_options)
+
+          assert Ch.Error.kind(error) == :pool_timeout
 
           # make the server reachable
           {:ok, listen} = :gen_tcp.listen(port, @socket_opts)
@@ -304,7 +306,7 @@ defmodule Ch.FaultsTest do
       query = Task.async(fn -> Ch.query(conn, "select 1", [], query_options) end)
       _request = intercept_packets(mint)
 
-      body = "Too many requests"
+      body = "Too many requests (RATE_LIMITED)"
 
       :ok =
         :gen_tcp.send(mint, [
@@ -322,10 +324,13 @@ defmodule Ch.FaultsTest do
                 status: 429,
                 headers: headers,
                 code: nil,
+                name: nil,
+                query_id: nil,
                 message: ^body
-              }} = Task.await(query)
+              } = error} = Task.await(query)
 
-      assert {"retry-after", "30"} in headers
+      assert Ch.Error.header(error, "Retry-After") == "30"
+      assert Ch.Error.kind(error) == :server
       assert {"x-proxy-id", "test-proxy"} in headers
     end
 
@@ -354,7 +359,8 @@ defmodule Ch.FaultsTest do
         :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
         :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
 
-        assert {:error, %Mint.TransportError{reason: :timeout}} = Task.await(select)
+        assert {:error, %Mint.TransportError{reason: :timeout} = error} = Task.await(select)
+        assert Ch.Error.kind(error) == :timeout
       end)
     end
 
@@ -381,7 +387,8 @@ defmodule Ch.FaultsTest do
         :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
         :ok = :gen_tcp.close(mint)
 
-        assert {:error, %Mint.TransportError{reason: :closed}} = Task.await(select)
+        assert {:error, %Mint.TransportError{reason: :closed} = error} = Task.await(select)
+        assert Ch.Error.kind(error) == :connection
       end)
     end
 
@@ -687,11 +694,13 @@ defmodule Ch.FaultsTest do
                status: 400,
                headers: headers,
                code: nil,
+               name: "SYNTAX_ERROR",
+               query_id: query_id,
                message: "Code: 62. DB::Exception: Syntax error:" <> _
              } = Task.await(stream)
 
-      assert {_, query_id} = List.keyfind(headers, "x-clickhouse-query-id", 0)
-      assert query_id != ""
+      assert {"x-clickhouse-query-id", query_id} in headers
+      assert is_binary(query_id) and query_id != ""
     end
   end
 
