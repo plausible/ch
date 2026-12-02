@@ -258,6 +258,77 @@ defmodule Ch.FaultsTest do
   end
 
   describe "query" do
+    test "collects response trailers in headers", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      {:ok, conn} = Ch.start_link(port: port)
+      {:ok, mint} = :gen_tcp.accept(listen)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query =
+        Task.async(fn ->
+          Ch.query(conn, "select toUInt8(1)", [], [types: ["UInt8"]] ++ query_options)
+        end)
+
+      _request = intercept_packets(mint)
+
+      :ok =
+        :gen_tcp.send(mint, [
+          "HTTP/1.1 200 OK\r\n",
+          "X-ClickHouse-Format: RowBinary\r\n",
+          "Transfer-Encoding: chunked\r\n",
+          "Trailer: X-Proxy-Id\r\n\r\n",
+          "1\r\n",
+          <<1>>,
+          "\r\n1\r\n",
+          <<2>>,
+          "\r\n0\r\nX-Proxy-Id: test-proxy\r\n\r\n"
+        ])
+
+      assert {:ok, %Result{rows: [[1], [2]], headers: headers}} = Task.await(query)
+      assert {"x-clickhouse-format", "RowBinary"} in headers
+      assert {"x-proxy-id", "test-proxy"} in headers
+    end
+
+    test "preserves HTTP error metadata from a proxy", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      {:ok, conn} = Ch.start_link(port: port)
+      {:ok, mint} = :gen_tcp.accept(listen)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query = Task.async(fn -> Ch.query(conn, "select 1", [], query_options) end)
+      _request = intercept_packets(mint)
+
+      body = "Too many requests"
+
+      :ok =
+        :gen_tcp.send(mint, [
+          "HTTP/1.1 429 Too Many Requests\r\n",
+          "Retry-After: 30\r\n",
+          "Transfer-Encoding: chunked\r\n",
+          "Trailer: X-Proxy-Id\r\n\r\n",
+          "#{Integer.to_string(byte_size(body), 16)}\r\n",
+          body,
+          "\r\n0\r\nX-Proxy-Id: test-proxy\r\n\r\n"
+        ])
+
+      assert {:error,
+              %Ch.Error{
+                status: 429,
+                headers: headers,
+                code: nil,
+                message: ^body
+              }} = Task.await(query)
+
+      assert {"retry-after", "30"} in headers
+      assert {"x-proxy-id", "test-proxy"} in headers
+    end
+
     test "reconnects after timeout", %{
       port: port,
       listen: listen,
@@ -542,6 +613,42 @@ defmodule Ch.FaultsTest do
                "[warning] Server mismatch detected." <>
                  " Expected \"#{expected_name}\" but got \"not-#{expected_name}\"!" <>
                  " Connection pooling might be unstable."
+    end
+  end
+
+  describe "stream" do
+    test "preserves ClickHouse error metadata without the exception code header", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      {:ok, conn} = Ch.start_link(port: port)
+      {:ok, mint} = :gen_tcp.accept(listen)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      stream =
+        Task.async(fn ->
+          assert_raise Ch.Error, fn ->
+            DBConnection.run(conn, fn conn ->
+              conn |> Ch.stream("select ", [], query_options) |> Enum.to_list()
+            end)
+          end
+        end)
+
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      response = intercept_packets(clickhouse)
+      response = Regex.replace(~r/^x-clickhouse-exception-code: [^\r\n]+\r\n/im, response, "")
+      :ok = :gen_tcp.send(mint, response)
+
+      assert %Ch.Error{
+               status: 400,
+               headers: headers,
+               code: nil,
+               message: "Code: 62. DB::Exception: Syntax error:" <> _
+             } = Task.await(stream)
+
+      assert {_, query_id} = List.keyfind(headers, "x-clickhouse-query-id", 0)
+      assert query_id != ""
     end
   end
 
