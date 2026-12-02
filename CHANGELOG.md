@@ -8,6 +8,12 @@
   - A connection closing while sending a query or receiving its response now returns an error instead of retrying the pooled query. This includes `INSERT` statements sent via `Ch.query/4` with an Enumerable body.
   - If an INSERT commits but its response is lost, Ch returns a connection error without repeating the completed write.
   - Require Mint 1.11 or newer so nonblocking receive probes keep healthy connections open on timeout.
+- Expose HTTP status and response headers on `Ch.Error`. https://github.com/plausible/ch/pull/477
+- Expose ClickHouse column type names in `Ch.Result.types` for decoded `RowBinaryWithNamesAndTypes` responses. https://github.com/plausible/ch/pull/476
+- Fix RowBinary encoding of empty `Dynamic` arrays, which omitted the array-length byte and made ClickHouse reject the value (`Serialization is not implemented for type Nothing`). https://github.com/plausible/ch/pull/474
+- Require Ecto 3.15 when Ecto is present. When casting a non-UTC `DateTime`, `Date` and `Date32` keep the local date, while timezone-less `DateTime` and `DateTime64` keep the local date and time. https://github.com/plausible/ch/pull/475
+
+## 0.9.3 (2026-10-15)
 
 - Preserve fractional seconds when Ecto casts `Time64` values; RowBinary encoding applies the declared precision. https://github.com/plausible/ch/pull/469
 - Pad small DateTime64 query parameters https://github.com/plausible/ch/pull/440

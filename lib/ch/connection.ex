@@ -126,10 +126,11 @@ defmodule Ch.Connection do
 
     with {:ok, conn} <- ensure_connected(conn),
          {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
-         {:ok, conn, columns, headers, reader} <- recv_declare(conn, decode, timeout) do
+         {:ok, conn, columns, types, headers, reader} <- recv_declare(conn, decode, timeout) do
       result = %Result{
         command: command,
         columns: columns,
+        types: types,
         rows: [],
         num_rows: 0,
         headers: headers,
@@ -153,29 +154,15 @@ defmodule Ch.Connection do
     case HTTP.recv(conn, 0, timeout) do
       {:ok, conn, responses} ->
         case handle_recv_declare(responses, acc) do
-          {:ok, columns, headers, reader} ->
-            {:ok, conn, columns, headers, reader}
+          {:ok, columns, types, headers, reader} ->
+            {:ok, conn, columns, types, headers, reader}
 
           {:more, acc} ->
             recv_declare_continue(conn, acc, timeout)
 
           :error ->
-            all_responses_result =
-              case handle_all_responses(responses, []) do
-                {:ok, responses} -> {:ok, conn, responses}
-                {:more, acc} -> recv_all(conn, acc, timeout)
-              end
-
-            with {:ok, conn, responses} <- all_responses_result do
-              [_status, headers | data] = responses
-              message = IO.iodata_to_binary(data)
-
-              code =
-                if code = get_header(headers, "x-clickhouse-exception-code") do
-                  String.to_integer(code)
-                end
-
-              {:error, Error.exception(code: code, message: message), conn}
+            with {:ok, conn, [status, headers | data]} <- recv_all(conn, timeout, responses) do
+              {:error, Error.new(status, headers, data), conn}
             end
         end
 
@@ -198,7 +185,7 @@ defmodule Ch.Connection do
     else
       _ ->
         reader = %{decode: false, responses: responses}
-        {:ok, _columns = nil, headers, reader}
+        {:ok, _columns = nil, _types = nil, headers, reader}
     end
   end
 
@@ -207,8 +194,14 @@ defmodule Ch.Connection do
 
     case RowBinary.decode_header(buffer) do
       {:ok, names, types, buffer} ->
-        reader = %{buffer: buffer, types: types, state: nil, responses: responses}
-        {:ok, names, acc.headers, reader}
+        reader = %{
+          buffer: buffer,
+          types: RowBinary.decoding_types(types),
+          state: nil,
+          responses: responses
+        }
+
+        {:ok, names, types, acc.headers, reader}
 
       :more ->
         handle_recv_declare(responses, %{acc | buffer: buffer})
@@ -445,52 +438,49 @@ defmodule Ch.Connection do
           | {:error, Error.t(), conn}
           | {:disconnect, Mint.Types.error(), conn}
   defp receive_full_response(conn, timeout) do
-    with {:ok, conn, responses} <- recv_all(conn, [], timeout) do
+    with {:ok, conn, responses} <- recv_all(conn, timeout, []) do
       case responses do
         [200, headers | _rest] ->
           conn = ensure_same_server(conn, headers)
           {:ok, conn, responses}
 
-        [_status, headers | data] ->
-          message = IO.iodata_to_binary(data)
-
-          code =
-            if code = get_header(headers, "x-clickhouse-exception-code") do
-              String.to_integer(code)
-            end
-
-          {:error, Error.exception(code: code, message: message), conn}
+        [status, headers | data] ->
+          {:error, Error.new(status, headers, data), conn}
       end
     end
   end
 
-  @spec recv_all(conn, [response], timeout()) ::
+  @spec recv_all(conn, timeout(), [Mint.Types.response()]) ::
           {:ok, conn, [response]} | {:disconnect, Mint.Types.error(), conn}
-  defp recv_all(conn, acc, timeout) do
+  defp recv_all(conn, timeout, responses) do
+    recv_all(conn, timeout, responses, nil, [], [])
+  end
+
+  defp recv_all(conn, timeout, [{:status, _ref, status} | rest], _status, _headers, _data) do
+    recv_all(conn, timeout, rest, status, [], [])
+  end
+
+  defp recv_all(conn, timeout, [{:headers, _ref, headers} | rest], status, acc_headers, data) do
+    recv_all(conn, timeout, rest, status, acc_headers ++ headers, data)
+  end
+
+  defp recv_all(conn, timeout, [{:data, _ref, chunk} | rest], status, headers, data) do
+    recv_all(conn, timeout, rest, status, headers, [chunk | data])
+  end
+
+  defp recv_all(conn, _timeout, [{:done, _ref}], status, headers, data) do
+    {:ok, conn, [status, headers | :lists.reverse(data)]}
+  end
+
+  defp recv_all(conn, timeout, [], status, headers, data) do
     case HTTP.recv(conn, 0, timeout) do
       {:ok, conn, responses} ->
-        case handle_all_responses(responses, acc) do
-          {:ok, responses} -> {:ok, conn, responses}
-          {:more, acc} -> recv_all(conn, acc, timeout)
-        end
+        recv_all(conn, timeout, responses, status, headers, data)
 
       {:error, conn, reason, _responses} ->
         {:disconnect, reason, conn}
     end
   end
-
-  defp handle_all_responses([{:status, _ref, status} | rest], _acc) do
-    handle_all_responses(rest, [status])
-  end
-
-  for tag <- [:data, :headers] do
-    defp handle_all_responses([{unquote(tag), _ref, data} | rest], acc) do
-      handle_all_responses(rest, [data | acc])
-    end
-  end
-
-  defp handle_all_responses([{:done, _ref}], acc), do: {:ok, :lists.reverse(acc)}
-  defp handle_all_responses([], acc), do: {:more, acc}
 
   defp maybe_put_private(conn, _k, nil), do: conn
   defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)

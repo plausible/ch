@@ -508,6 +508,23 @@ defmodule Ch.RowBinaryTest do
       assert decode_rows(<<1, 2>>, [:u8, :u8]) == [[1, 2]]
     end
 
+    test "Dynamic empty array includes the array length byte" do
+      encoded = encode_rows([[[]]], ["Dynamic"]) |> IO.iodata_to_binary()
+      assert encoded == <<0x1E, 0x00, 0x00>>
+      assert decode_rows(encoded, ["Dynamic"]) == [[[]]]
+    end
+
+    test "Dynamic empty array before another column does not consume its bytes" do
+      encoded = encode_rows([[[], "x"]], ["Dynamic", "String"]) |> IO.iodata_to_binary()
+      assert decode_rows(encoded, ["Dynamic", "String"]) == [[[], "x"]]
+    end
+
+    test "Dynamic truncated two-byte empty array payload reports incomplete data" do
+      assert_raise ArgumentError, ~r/incomplete RowBinary data/, fn ->
+        decode_rows(<<0x1E, 0x00>>, ["Dynamic"])
+      end
+    end
+
     test "rejects invalid Variant type indexes" do
       assert_raise ArgumentError, "invalid Variant type index: 2", fn ->
         decode_rows(<<2>>, ["Variant(String, UInt32)"])
@@ -570,11 +587,30 @@ defmodule Ch.RowBinaryTest do
         assert decode_header(chunk) == :more
       end
 
-      assert {:ok, ["col1", "col2", "col3"], types = [:u8, :string, :u64], rest} =
+      assert {:ok, ["col1", "col2", "col3"], types = ["UInt8", "String", "UInt64"], rest} =
                decode_header(header <> rows)
 
-      assert {rows, "", nil} = decode_rows_continue(rest, types, nil)
+      assert {rows, "", nil} = decode_rows_continue(rest, decoding_types(types), nil)
       assert rows == [[1, "a", 100], [2, "b", 101]]
+    end
+
+    test "long column names and types do not retain the row payload" do
+      name = String.duplicate("column_name_", 10)
+
+      type =
+        "Tuple(customer_account_internal_identifier UInt64, authorization_code_internal_identifier UInt32)"
+
+      header = encode_names_and_types([name], [type])
+      row = IO.iodata_to_binary(encode_row([{1, 2}], [type]))
+      rows = :binary.copy(row, 10_000)
+
+      assert {:ok, [decoded_name], [decoded_type], ^rows} =
+               decode_header(IO.iodata_to_binary([header, rows]))
+
+      assert decoded_name == name
+      assert :binary.referenced_byte_size(decoded_name) == byte_size(decoded_name)
+      assert decoded_type == type
+      assert :binary.referenced_byte_size(decoded_type) == byte_size(decoded_type)
     end
   end
 
@@ -994,7 +1030,9 @@ defmodule Ch.RowBinaryTest do
 
       rows = [
         ["hello", 1],
-        [3.14, Date.utc_today()]
+        [3.14, Date.utc_today()],
+        [[], "hello"],
+        [[], []]
       ]
 
       assert rows |> encode_rows(types) |> byte_by_byte(types) == rows

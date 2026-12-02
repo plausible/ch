@@ -11,7 +11,7 @@ on:
 jobs:
   test:
     name: "test @ elixir:${{ matrix.elixir }} otp:${{ matrix.otp }} clickhouse:${{ matrix.clickhouse }}${{ matrix.dialyzer && ' +dialyzer' || '' }}${{ matrix.lint && ' +lint' || '' }}"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     env:
       MIX_ENV: test
@@ -37,7 +37,7 @@ jobs:
           # - https://github.com/plausible/analytics/blob/master/.github/workflows/elixir.yml
           - elixir: 1.20.2
             otp: 28.5.0.3
-            clickhouse: 25.11.5.8
+            clickhouse: 26.10.3.7
 
     services:
       clickhouse:
@@ -65,9 +65,8 @@ jobs:
       - name: Restore deps cache
         uses: actions/cache@v6
         with:
-          path: |
-            deps
-            _build
+          # Mix can load stale consolidated protocols from a cached _build after an Elixir upgrade.
+          path: deps
           key: test-${{ steps.beam.outputs.elixir-version }}-${{ github.head_ref || github.ref }}-${{ hashFiles('**/mix.lock') }}
           restore-keys: |
             test-${{ steps.beam.outputs.elixir-version }}-${{ github.head_ref || github.ref }}-
