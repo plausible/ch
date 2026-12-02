@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.4 (2026-12-02)
+
 - Retry pooled queries only when a closed connection is detected before sending. Timeouts and connection closes while reading the response now return errors. https://github.com/plausible/ch/pull/483
 - Expose HTTP status and response headers on `Ch.Error`. https://github.com/plausible/ch/pull/477
 - Expose ClickHouse column type names in `Ch.Result.types` for decoded `RowBinaryWithNamesAndTypes` responses. https://github.com/plausible/ch/pull/476
