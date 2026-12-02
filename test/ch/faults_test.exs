@@ -258,6 +258,40 @@ defmodule Ch.FaultsTest do
   end
 
   describe "query" do
+    test "collects response trailers in headers", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      {:ok, conn} = Ch.start_link(port: port)
+      {:ok, mint} = :gen_tcp.accept(listen)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query =
+        Task.async(fn ->
+          Ch.query(conn, "select toUInt8(1)", [], [types: ["UInt8"]] ++ query_options)
+        end)
+
+      _request = intercept_packets(mint)
+
+      :ok =
+        :gen_tcp.send(mint, [
+          "HTTP/1.1 200 OK\r\n",
+          "X-ClickHouse-Format: RowBinary\r\n",
+          "Transfer-Encoding: chunked\r\n",
+          "Trailer: X-Proxy-Id\r\n\r\n",
+          "1\r\n",
+          <<1>>,
+          "\r\n1\r\n",
+          <<2>>,
+          "\r\n0\r\nX-Proxy-Id: test-proxy\r\n\r\n"
+        ])
+
+      assert {:ok, %Result{rows: [[1], [2]], headers: headers}} = Task.await(query)
+      assert {"x-clickhouse-format", "RowBinary"} in headers
+      assert {"x-proxy-id", "test-proxy"} in headers
+    end
+
     test "preserves HTTP error metadata from a proxy", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
       {:ok, conn} = Ch.start_link(port: port)

@@ -20,16 +20,13 @@ defmodule Ch.Error do
         }
 
   @doc false
-  @spec new(Mint.Types.status(), Mint.Types.headers(), [binary | Mint.Types.headers()]) :: t
+  @spec new(Mint.Types.status(), Mint.Types.headers(), iodata) :: t
   def new(status, headers, data) do
-    {body, trailers} = Enum.split_while(data, &is_binary/1)
-    headers = headers ++ Enum.concat(trailers)
-
     %__MODULE__{
       status: status,
       headers: headers,
       code: exception_code(headers),
-      message: IO.iodata_to_binary(body)
+      message: IO.iodata_to_binary(data)
     }
   end
 
