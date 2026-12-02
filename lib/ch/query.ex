@@ -74,6 +74,7 @@ defmodule Ch.Query do
   command_union =
     statements
     |> Enum.map(fn {_, command} -> command end)
+    |> Enum.uniq()
     |> Enum.reduce(&{:|, [], [&1, &2]})
 
   @typedoc """
