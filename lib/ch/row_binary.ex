@@ -708,7 +708,19 @@ defmodule Ch.RowBinary do
     [names | rows]
   end
 
-  @doc false
+  @doc """
+  Decodes RowBinaryWithNamesAndTypes into `[names, types | rows]`.
+
+  The first two elements are lists of column names and ClickHouse type names as
+  strings in column order. Each subsequent element is a decoded row.
+
+  Example:
+
+      iex> decode_names_and_types_and_rows(<<1, 3, "1+1"::bytes, 5, "UInt8"::bytes, 2>>)
+      [["1+1"], ["UInt8"], [2]]
+
+  """
+  @doc since: "0.9.4"
   def decode_names_and_types_and_rows(row_binary_with_names_and_types) do
     case decode_header(row_binary_with_names_and_types) do
       {:ok, names, types, rest} -> [names, types | decode_rows(rest, types)]
