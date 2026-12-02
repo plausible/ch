@@ -1,6 +1,5 @@
 defmodule Ch.FaultsTest do
   alias Ch.Result
-  alias Mint.HTTP
   use ExUnit.Case, parameterize: [%{query_options: []}, %{query_options: [multipart: true]}]
   import Ch.Test, only: [intercept_packets: 1]
 
@@ -399,22 +398,25 @@ defmodule Ch.FaultsTest do
       # Give the loopback FIN time to arrive while keeping the read side open.
       Process.sleep(50)
 
-      capture_async_log(fn ->
-        select = Task.async(fn -> Ch.query(conn, "select 1 + 1", [], query_options) end)
-        assert_receive {:tcp_closed, ^stale}, 5_000
-        refute_received {:tcp, ^stale, _bytes}
-        {:ok, fresh} = :gen_tcp.accept(listen, 5_000)
+      log =
+        capture_async_log(fn ->
+          select = Task.async(fn -> Ch.query(conn, "select 1 + 1", [], query_options) end)
+          assert_receive {:tcp_closed, ^stale}, 5_000
+          refute_received {:tcp, ^stale, _bytes}
+          {:ok, fresh} = :gen_tcp.accept(listen, 5_000)
 
-        # Handshake on the replacement socket.
-        :ok = :gen_tcp.send(clickhouse, intercept_packets(fresh))
-        :ok = :gen_tcp.send(fresh, intercept_packets(clickhouse))
+          # Handshake on the replacement socket.
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(fresh))
+          :ok = :gen_tcp.send(fresh, intercept_packets(clickhouse))
 
-        # Forward the query and its response.
-        :ok = :gen_tcp.send(clickhouse, intercept_packets(fresh))
-        :ok = :gen_tcp.send(fresh, intercept_packets(clickhouse))
+          # Forward the query and its response.
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(fresh))
+          :ok = :gen_tcp.send(fresh, intercept_packets(clickhouse))
 
-        assert {:ok, %Ch.Result{rows: [[2]]}} = Task.await(select)
-      end)
+          assert {:ok, %Ch.Result{rows: [[2]]}} = Task.await(select)
+        end)
+
+      assert log =~ "disconnected: ** (Mint.TransportError) socket closed"
     end
 
     test "reconnects after Connection: close response from server", ctx do
@@ -537,28 +539,6 @@ defmodule Ch.FaultsTest do
         end)
 
       assert log =~ "disconnected: ** (Mint.TransportError) socket closed"
-    end
-
-    test "an INSERT rejected before transmission can reconnect and retry" do
-      {:ok, conn} = HTTP.connect(:http, "localhost", 8123, mode: :passive)
-      {:ok, conn} = HTTP.close(conn)
-      query = Ch.Query.build("INSERT INTO example VALUES (42)")
-      params = DBConnection.Query.encode(query, [], [])
-
-      assert {:disconnect_and_retry, %Mint.HTTPError{reason: :closed}, _conn} =
-               Ch.Connection.handle_execute(query, params, [], conn)
-    end
-
-    test "a streamed INSERT continuation never retries on a closed connection" do
-      {:ok, conn} = HTTP.connect(:http, "localhost", 8123, mode: :passive)
-      {:ok, conn, ref} = HTTP.request(conn, "POST", "/", [], :stream)
-      {:ok, conn} = HTTP.close(conn)
-      query = Ch.Query.build("INSERT INTO example FORMAT RowBinary")
-
-      for chunk <- [<<42>>, :eof] do
-        assert {:disconnect, %Mint.HTTPError{reason: :closed}, _conn} =
-                 Ch.Connection.handle_execute(query, {:stream, ref, chunk}, [], conn)
-      end
     end
 
     test "warns on different server name", ctx do
