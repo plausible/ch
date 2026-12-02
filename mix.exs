@@ -40,7 +40,7 @@ defmodule Ch.MixProject do
       {:db_connection, "~> 2.10.1"},
       {:jason, "~> 1.0"},
       {:decimal, "~> 3.0"},
-      {:ecto, "~> 3.14.0", optional: true},
+      {:ecto, "~> 3.14.0 or ~> 3.15.0", optional: true},
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
       {:ex_doc, ">= 0.0.0", only: :docs},
       {:tz, "~> 0.28.1", only: [:dev, :test]},
