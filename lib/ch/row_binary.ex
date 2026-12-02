@@ -632,7 +632,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_names(<<rest::bytes>>, 0, count, names) do
-    decode_header_types(rest, count, _acc = [], :lists.reverse(names))
+    decode_header_types(rest, count, _acc = [], names)
   end
 
   for {pattern, value} <- varints do
@@ -651,9 +651,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_types(<<rest::bytes>>, 0, types, names) do
-    # A retained type name should not keep the response body alive.
-    types = Enum.reduce(types, [], fn type, acc -> [:binary.copy(type) | acc] end)
-    {:ok, names, types, rest}
+    {:ok, reverse_and_copy(names), reverse_and_copy(types), rest}
   end
 
   for {pattern, value} <- varints do
@@ -669,6 +667,11 @@ defmodule Ch.RowBinary do
 
   defp decode_header_types(<<_bin::bytes>>, _count, _acc, _names) do
     :more
+  end
+
+  # Copy column metadata so it can outlive the response buffer.
+  defp reverse_and_copy(fields) do
+    Enum.reduce(fields, [], fn field, acc -> [:binary.copy(field) | acc] end)
   end
 
   @doc """
