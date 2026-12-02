@@ -709,10 +709,8 @@ defmodule Ch.RowBinary do
   end
 
   @doc """
-  Decodes RowBinaryWithNamesAndTypes into `[names, types | rows]`.
-
-  The first two elements are lists of column names and ClickHouse type names as
-  strings in column order. Each subsequent element is a decoded row.
+  Same as `decode_names_and_rows/1` but the second element is a list of
+  ClickHouse type names as strings.
 
   Example:
 
