@@ -1055,6 +1055,26 @@ defmodule Ch.RowBinaryTest do
     end
   end
 
+  test "decodes non-finite Point coordinates as nil while preserving truncated errors" do
+    for bits <- [0x7FF8000000000000, 0x7FF0000000000000, 0xFFF0000000000000] do
+      assert RowBinary.decode_rows(<<bits::64-little, 1.0::64-little-float>>, ["Point"]) == [
+               [{nil, 1.0}]
+             ]
+
+      assert RowBinary.decode_rows(<<1.0::64-little-float, bits::64-little>>, ["Point"]) == [
+               [{1.0, nil}]
+             ]
+
+      assert RowBinary.decode_rows(<<bits::64-little, bits::64-little>>, ["Point"]) == [
+               [{nil, nil}]
+             ]
+    end
+
+    assert_raise RuntimeError, ~r/incomplete RowBinary data/, fn ->
+      RowBinary.decode_rows(<<1.0::64-little-float, 0::32>>, ["Point"])
+    end
+  end
+
   defp uint32_seconds do
     one_of([
       member_of([0, 1, 86_399, 86_400, 0xFFFFFFFF]),
