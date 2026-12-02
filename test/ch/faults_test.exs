@@ -448,24 +448,32 @@ defmodule Ch.FaultsTest do
     test "reconnects after closed before streaming request", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
 
+      test = self()
       rows = [[1, 2], [3, 4]]
-      stream = Stream.map(rows, fn row -> Ch.RowBinary.encode_row(row, [:u8, :u8]) end)
+
+      stream =
+        Stream.map(rows, fn row ->
+          send(test, {:encoded, row})
+          Ch.RowBinary.encode_row(row, [:u8, :u8])
+        end)
 
       log =
         capture_async_log(fn ->
-          {:ok, conn} = Ch.start_link(database: Ch.Test.database(), port: port)
+          {:ok, conn} =
+            Ch.start_link(database: Ch.Test.database(), port: port, idle_interval: 60_000)
 
           # connect
-          {:ok, mint} = :gen_tcp.accept(listen)
+          {:ok, stale} = :gen_tcp.accept(listen, 5_000)
 
           # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(stale))
+          :ok = :gen_tcp.send(stale, intercept_packets(clickhouse))
 
           # disconnect before insert
           :ok = DBConnection.run(conn, fn _conn -> :ok end)
-          :ok = :gen_tcp.close(mint)
-          Ch.Test.query("select 1")
+          :ok = :gen_tcp.shutdown(stale, :write)
+          # Give the loopback FIN time to arrive while keeping the read side open.
+          Process.sleep(50)
 
           insert =
             Task.async(fn ->
@@ -478,7 +486,7 @@ defmodule Ch.FaultsTest do
             end)
 
           # reconnect
-          {:ok, mint} = :gen_tcp.accept(listen)
+          {:ok, mint} = :gen_tcp.accept(listen, 5_000)
 
           # handshake
           :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
@@ -490,9 +498,13 @@ defmodule Ch.FaultsTest do
 
           assert {:error, %Ch.Error{code: 60, message: message}} = Task.await(insert)
           assert message =~ ~r/UNKNOWN_TABLE/
+          assert_receive {:encoded, [1, 2]}
+          assert_receive {:encoded, [3, 4]}
+          refute_received {:encoded, _row}
+          refute_received {:tcp, ^stale, _bytes}
         end)
 
-      assert log =~ "disconnected: ** (Mint."
+      assert log =~ "disconnected: ** (Mint.TransportError) socket closed"
     end
 
     test "warns on different server name", ctx do
@@ -542,6 +554,31 @@ defmodule Ch.FaultsTest do
   end
 
   describe "stream" do
+    test "returns the transport error when declaration times out", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+
+      capture_async_log(fn ->
+        conn = start_supervised!({Ch, port: port})
+        {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+
+        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+        :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+        stream =
+          Task.async(fn ->
+            assert_raise Mint.TransportError, fn ->
+              DBConnection.run(conn, fn conn ->
+                opts = Keyword.put(query_options, :timeout, 200)
+                conn |> Ch.stream("SELECT 1", [], opts) |> Enum.to_list()
+              end)
+            end
+          end)
+
+        _request = intercept_packets(mint)
+        assert %Mint.TransportError{reason: :timeout} = Task.await(stream)
+      end)
+    end
+
     test "preserves ClickHouse error metadata without the exception code header", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
       {:ok, conn} = Ch.start_link(port: port)
