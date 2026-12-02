@@ -618,7 +618,7 @@ defmodule Ch.RowBinary do
 
   @doc false
   @spec decode_header(binary()) ::
-          {:ok, names :: [String.t()], types :: [term], rest :: binary} | :more
+          {:ok, names :: [String.t()], types :: [String.t()], rest :: binary} | :more
   def decode_header(row_binary_with_names_and_types)
 
   for {pattern, value} <- varints do
@@ -632,7 +632,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_names(<<rest::bytes>>, 0, count, names) do
-    decode_header_types(rest, count, _acc = [], :lists.reverse(names))
+    decode_header_types(rest, count, _acc = [], names)
   end
 
   for {pattern, value} <- varints do
@@ -651,7 +651,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_types(<<rest::bytes>>, 0, types, names) do
-    {:ok, names, decoding_types_reverse(types), rest}
+    {:ok, reverse_and_copy(names, []), reverse_and_copy(types, []), rest}
   end
 
   for {pattern, value} <- varints do
@@ -668,6 +668,13 @@ defmodule Ch.RowBinary do
   defp decode_header_types(<<_bin::bytes>>, _count, _acc, _names) do
     :more
   end
+
+  # Copy column metadata so it can outlive the response buffer.
+  defp reverse_and_copy([field | fields], acc) do
+    reverse_and_copy(fields, [:binary.copy(field) | acc])
+  end
+
+  defp reverse_and_copy([], acc), do: acc
 
   @doc """
   Decodes [RowBinaryWithNamesAndTypes](https://clickhouse.com/docs/en/interfaces/formats/RowBinaryWithNamesAndTypes) into rows.
@@ -696,11 +703,25 @@ defmodule Ch.RowBinary do
       [["1+1"], [2]]
 
   """
-  def decode_names_and_rows(row_binary_with_names_and_types)
+  def decode_names_and_rows(row_binary_with_names_and_types) do
+    [names, _types | rows] = decode_names_and_types_and_rows(row_binary_with_names_and_types)
+    [names | rows]
+  end
 
-  for {pattern, value} <- varints do
-    def decode_names_and_rows(<<unquote(pattern), rest::bytes>>) do
-      decode_names(rest, unquote(value), unquote(value), _acc = [])
+  @doc """
+  Same as `decode_names_and_rows/1` but the second element is a list of
+  ClickHouse type names as strings.
+
+  Example:
+
+      iex> decode_names_and_types_and_rows(<<1, 3, "1+1"::bytes, 5, "UInt8"::bytes, 2>>)
+      [["1+1"], ["UInt8"], [2]]
+
+  """
+  def decode_names_and_types_and_rows(row_binary_with_names_and_types) do
+    case decode_header(row_binary_with_names_and_types) do
+      {:ok, names, types, rest} -> [names, types | decode_rows(rest, types)]
+      :more -> raise ArgumentError, "incomplete RowBinaryWithNamesAndTypes header"
     end
   end
 
@@ -846,21 +867,6 @@ defmodule Ch.RowBinary do
   for {pattern, value} <- varints do
     defp skip_names(<<unquote(pattern), _::size(unquote(value))-bytes, rest::bytes>>, left, count) do
       skip_names(rest, left - 1, count)
-    end
-  end
-
-  defp decode_names(<<rest::bytes>>, 0, count, names) do
-    [:lists.reverse(names) | decode_types(rest, count, _acc = [])]
-  end
-
-  for {pattern, value} <- varints do
-    defp decode_names(
-           <<unquote(pattern), name::size(unquote(value))-bytes, rest::bytes>>,
-           left,
-           count,
-           acc
-         ) do
-      decode_names(rest, left - 1, count, [name | acc])
     end
   end
 
