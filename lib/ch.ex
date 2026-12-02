@@ -9,7 +9,11 @@ defmodule Ch do
   * `:username` - Username
   * `:password` - User password
   * `:settings` - Keyword list of ClickHouse settings
-  * `:timeout` - HTTP request/receive timeout in milliseconds
+  * `:timeout` - Timeout in milliseconds for each HTTP receive, defaulting to
+    `15_000` at pool startup. DBConnection separately allows `15_000` ms by
+    default per attempt to acquire and use a pooled connection. Pass `:timeout`
+    to `query/4` or `query!/4` to override the HTTP receive timeout and, when
+    querying a pool, the DBConnection timeout.
   """
   @type common_option ::
           {:database, String.t()}
