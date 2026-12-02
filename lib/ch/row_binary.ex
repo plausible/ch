@@ -1335,10 +1335,24 @@ defmodule Ch.RowBinary do
       pattern: quote(do: <<b1::16, b2::16, b3::16, b4::16, b5::16, b6::16, b7::16, b8::16>>),
       value: quote(do: {b1, b2, b3, b4, b5, b6, b7, b8})
     },
-    point: %{
-      pattern: quote(do: <<x::64-little-float, y::64-little-float>>),
-      value: quote(do: {x, y})
-    }
+    point: [
+      %{
+        pattern: quote(do: <<x::64-little-float, y::64-little-float>>),
+        value: quote(do: {x, y})
+      },
+      %{
+        pattern: quote(do: <<x::64-little-float, _nan_or_inf::64>>),
+        value: quote(do: {x, nil})
+      },
+      %{
+        pattern: quote(do: <<_nan_or_inf::64, y::64-little-float>>),
+        value: quote(do: {nil, y})
+      },
+      %{
+        pattern: quote(do: <<_x_nan_or_inf::64, _y_nan_or_inf::64>>),
+        value: quote(do: {nil, nil})
+      }
+    ]
   }
 
   for {type, clauses} <- simple_types do
