@@ -651,7 +651,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_header_types(<<rest::bytes>>, 0, types, names) do
-    {:ok, reverse_and_copy(names), reverse_and_copy(types), rest}
+    {:ok, reverse_and_copy(names, []), reverse_and_copy(types, []), rest}
   end
 
   for {pattern, value} <- varints do
@@ -670,9 +670,11 @@ defmodule Ch.RowBinary do
   end
 
   # Copy column metadata so it can outlive the response buffer.
-  defp reverse_and_copy(fields) do
-    Enum.reduce(fields, [], fn field, acc -> [:binary.copy(field) | acc] end)
+  defp reverse_and_copy([field | fields], acc) do
+    reverse_and_copy(fields, [:binary.copy(field) | acc])
   end
+
+  defp reverse_and_copy([], acc), do: acc
 
   @doc """
   Decodes [RowBinaryWithNamesAndTypes](https://clickhouse.com/docs/en/interfaces/formats/RowBinaryWithNamesAndTypes) into rows.
