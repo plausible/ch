@@ -386,6 +386,37 @@ defmodule Ch.FaultsTest do
       end)
     end
 
+    test "reconnects when the socket closes before a query", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, idle_interval: 60_000})
+      {:ok, stale} = :gen_tcp.accept(listen, 5_000)
+
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(stale))
+      :ok = :gen_tcp.send(stale, intercept_packets(clickhouse))
+      :ok = DBConnection.run(conn, fn _conn -> :ok end)
+
+      :ok = :gen_tcp.shutdown(stale, :write)
+      # Give the loopback FIN time to arrive while keeping the read side open.
+      Process.sleep(50)
+
+      capture_async_log(fn ->
+        select = Task.async(fn -> Ch.query(conn, "select 1 + 1", [], query_options) end)
+        assert_receive {:tcp_closed, ^stale}, 5_000
+        refute_received {:tcp, ^stale, _bytes}
+        {:ok, fresh} = :gen_tcp.accept(listen, 5_000)
+
+        # Handshake on the replacement socket.
+        :ok = :gen_tcp.send(clickhouse, intercept_packets(fresh))
+        :ok = :gen_tcp.send(fresh, intercept_packets(clickhouse))
+
+        # Forward the query and its response.
+        :ok = :gen_tcp.send(clickhouse, intercept_packets(fresh))
+        :ok = :gen_tcp.send(fresh, intercept_packets(clickhouse))
+
+        assert {:ok, %Ch.Result{rows: [[2]]}} = Task.await(select)
+      end)
+    end
+
     test "reconnects after Connection: close response from server", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
 
