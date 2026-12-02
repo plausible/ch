@@ -41,6 +41,7 @@ defmodule Ch.RowBinary do
       [3, [5 | "hello"]]
 
   """
+  @doc since: "0.1.0"
   def encode_row(row, types) do
     _encode_row(row, encoding_types(types))
   end
@@ -63,6 +64,7 @@ defmodule Ch.RowBinary do
       [3, [5 | "hello"], 4, [2 | "hi"]]
 
   """
+  @doc since: "0.1.0"
   def encode_rows(rows, types) do
     _encode_rows(rows, encoding_types(types))
   end
@@ -685,6 +687,7 @@ defmodule Ch.RowBinary do
       [[2]]
 
   """
+  @doc since: "0.1.0"
   def decode_rows(row_binary_with_names_and_types)
   def decode_rows(<<>>), do: []
 
@@ -703,6 +706,7 @@ defmodule Ch.RowBinary do
       [["1+1"], [2]]
 
   """
+  @doc since: "0.3.1"
   def decode_names_and_rows(row_binary_with_names_and_types) do
     [names, _types | rows] = decode_names_and_types_and_rows(row_binary_with_names_and_types)
     [names | rows]
@@ -718,6 +722,7 @@ defmodule Ch.RowBinary do
       [["1+1"], ["UInt8"], [2]]
 
   """
+  @doc since: "0.9.4"
   def decode_names_and_types_and_rows(row_binary_with_names_and_types) do
     case decode_header(row_binary_with_names_and_types) do
       {:ok, names, types, rest} -> [names, types | decode_rows(rest, types)]
@@ -734,6 +739,7 @@ defmodule Ch.RowBinary do
       [[1]]
 
   """
+  @doc since: "0.1.0"
   def decode_rows(row_binary, types)
   def decode_rows(<<>>, _types), do: []
 

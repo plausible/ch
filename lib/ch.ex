@@ -41,6 +41,7 @@ defmodule Ch do
 
   See `t:start_option/0` for available options.
   """
+  @doc since: "0.1.0"
   @spec start_link([start_option]) :: GenServer.on_start()
   def start_link(opts \\ []) do
     DBConnection.start_link(Connection, opts)
@@ -51,6 +52,7 @@ defmodule Ch do
 
   See `t:start_option/0` for supported options.
   """
+  @doc since: "0.1.0"
   @spec child_spec([start_option]) :: :supervisor.child_spec()
   def child_spec(opts) do
     DBConnection.child_spec(Connection, opts)
@@ -85,6 +87,7 @@ defmodule Ch do
 
   See `t:query_option/0` for available options.
   """
+  @doc since: "0.1.0"
   @spec query(DBConnection.conn(), iodata, params, [query_option]) ::
           {:ok, Result.t()} | {:error, Exception.t()}
         when params: map | [term] | [row :: [term]] | iodata | Enumerable.t()
@@ -100,6 +103,7 @@ defmodule Ch do
   Runs a query and returns the result or raises `Ch.Error` if
   there was an error. See `query/4`.
   """
+  @doc since: "0.1.0"
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()
         when params: map | [term] | [row :: [term]] | iodata | Enumerable.t()
   def query!(conn, statement, params \\ [], opts \\ []) do
