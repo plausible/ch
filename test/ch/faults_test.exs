@@ -556,19 +556,18 @@ defmodule Ch.FaultsTest do
   describe "stream" do
     test "returns the transport error when declaration times out", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+      opts = Keyword.put(query_options, :timeout, 200)
+
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
       capture_async_log(fn ->
-        conn = start_supervised!({Ch, port: port})
-        {:ok, mint} = :gen_tcp.accept(listen, 5_000)
-
-        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-        :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
         stream =
           Task.async(fn ->
             assert_raise Mint.TransportError, fn ->
               DBConnection.run(conn, fn conn ->
-                opts = Keyword.put(query_options, :timeout, 200)
                 conn |> Ch.stream("SELECT 1", [], opts) |> Enum.to_list()
               end)
             end
