@@ -158,13 +158,7 @@ defmodule Ch.Connection do
             recv_declare_continue(conn, acc, timeout)
 
           :error ->
-            all_responses_result =
-              case handle_all_responses(responses, nil) do
-                {:ok, responses} -> {:ok, conn, responses}
-                {:more, acc} -> recv_all(conn, acc, timeout)
-              end
-
-            with {:ok, conn, [status, headers | data]} <- all_responses_result do
+            with {:ok, conn, [status, headers | data]} <- recv_all(conn, timeout, responses) do
               {:error, Error.new(status, headers, data), conn}
             end
         end
@@ -350,7 +344,6 @@ defmodule Ch.Connection do
   end
 
   @typep response :: Mint.Types.status() | Mint.Types.headers() | binary
-  @typep response_acc :: {Mint.Types.status(), Mint.Types.headers(), [binary]} | nil
 
   @spec request(conn, binary, binary, Mint.Types.headers(), iodata, [Ch.query_option()]) ::
           {:ok, conn, [response]}
@@ -403,7 +396,7 @@ defmodule Ch.Connection do
           | {:error, Error.t(), conn}
           | {:disconnect, Mint.Types.error(), conn}
   defp receive_full_response(conn, timeout) do
-    with {:ok, conn, responses} <- recv_all(conn, nil, timeout) do
+    with {:ok, conn, responses} <- recv_all(conn, timeout, []) do
       case responses do
         [200, headers | _rest] ->
           conn = ensure_same_server(conn, headers)
@@ -415,38 +408,37 @@ defmodule Ch.Connection do
     end
   end
 
-  @spec recv_all(conn, response_acc, timeout()) ::
+  @spec recv_all(conn, timeout(), [Mint.Types.response()]) ::
           {:ok, conn, [response]} | {:disconnect, Mint.Types.error(), conn}
-  defp recv_all(conn, acc, timeout) do
+  defp recv_all(conn, timeout, responses) do
+    recv_all(conn, timeout, responses, nil, [], [])
+  end
+
+  defp recv_all(conn, timeout, [{:status, _ref, status} | rest], _status, _headers, _data) do
+    recv_all(conn, timeout, rest, status, [], [])
+  end
+
+  defp recv_all(conn, timeout, [{:headers, _ref, headers} | rest], status, acc_headers, data) do
+    recv_all(conn, timeout, rest, status, acc_headers ++ headers, data)
+  end
+
+  defp recv_all(conn, timeout, [{:data, _ref, chunk} | rest], status, headers, data) do
+    recv_all(conn, timeout, rest, status, headers, [chunk | data])
+  end
+
+  defp recv_all(conn, _timeout, [{:done, _ref}], status, headers, data) do
+    {:ok, conn, [status, headers | :lists.reverse(data)]}
+  end
+
+  defp recv_all(conn, timeout, [], status, headers, data) do
     case HTTP.recv(conn, 0, timeout) do
       {:ok, conn, responses} ->
-        case handle_all_responses(responses, acc) do
-          {:ok, responses} -> {:ok, conn, responses}
-          {:more, acc} -> recv_all(conn, acc, timeout)
-        end
+        recv_all(conn, timeout, responses, status, headers, data)
 
       {:error, conn, reason, _responses} ->
         {:disconnect, reason, conn}
     end
   end
-
-  defp handle_all_responses([{:status, _ref, status} | rest], _acc) do
-    handle_all_responses(rest, {status, [], []})
-  end
-
-  defp handle_all_responses([{:headers, _ref, headers} | rest], {status, acc_headers, data}) do
-    handle_all_responses(rest, {status, acc_headers ++ headers, data})
-  end
-
-  defp handle_all_responses([{:data, _ref, chunk} | rest], {status, headers, data}) do
-    handle_all_responses(rest, {status, headers, [chunk | data]})
-  end
-
-  defp handle_all_responses([{:done, _ref}], {status, headers, data}) do
-    {:ok, [status, headers | :lists.reverse(data)]}
-  end
-
-  defp handle_all_responses([], acc), do: {:more, acc}
 
   defp maybe_put_private(conn, _k, nil), do: conn
   defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)
