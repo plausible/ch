@@ -164,16 +164,8 @@ defmodule Ch.Connection do
                 {:more, acc} -> recv_all(conn, acc, timeout)
               end
 
-            with {:ok, conn, responses} <- all_responses_result do
-              [_status, headers | data] = responses
-              message = IO.iodata_to_binary(data)
-
-              code =
-                if code = get_header(headers, "x-clickhouse-exception-code") do
-                  String.to_integer(code)
-                end
-
-              {:error, Error.exception(code: code, message: message), conn}
+            with {:ok, conn, [status, headers | data]} <- all_responses_result do
+              {:error, Error.new(status, headers, data), conn}
             end
         end
 
@@ -416,15 +408,8 @@ defmodule Ch.Connection do
           conn = ensure_same_server(conn, headers)
           {:ok, conn, responses}
 
-        [_status, headers | data] ->
-          message = IO.iodata_to_binary(data)
-
-          code =
-            if code = get_header(headers, "x-clickhouse-exception-code") do
-              String.to_integer(code)
-            end
-
-          {:error, Error.exception(code: code, message: message), conn}
+        [status, headers | data] ->
+          {:error, Error.new(status, headers, data), conn}
       end
     end
   end
