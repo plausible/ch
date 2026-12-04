@@ -52,6 +52,11 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      toxiproxy:
+        image: ghcr.io/shopify/toxiproxy:2.12.0
+        ports:
+          - 127.0.0.1:8474:8474
+          - 127.0.0.1:8475:8475
 
     steps:
       - uses: actions/checkout@v7
@@ -86,7 +91,7 @@ jobs:
       - run: mix format --check-formatted
         if: ${{ matrix.lint }}
 
-      - run: mix test --include slow
+      - run: mix test --include slow --include toxiproxy
 
       - name: Restore PLTs cache
         if: ${{ matrix.dialyzer }}
