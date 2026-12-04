@@ -37,7 +37,7 @@ defmodule Ch.FaultsTest do
           assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout} = error} =
                    Ch.query(conn, "select 1 + 1", [], query_options)
 
-          assert Ch.Error.kind(error) == :pool_timeout
+          assert Ch.Error.classify(error) == :pool_timeout
 
           # make the server reachable
           {:ok, listen} = :gen_tcp.listen(port, @socket_opts)
@@ -324,13 +324,13 @@ defmodule Ch.FaultsTest do
                 status: 429,
                 headers: headers,
                 code: nil,
-                name: nil,
-                query_id: nil,
                 message: ^body
               } = error} = Task.await(query)
 
+      assert Ch.Error.name(error) == nil
+      assert Ch.Error.query_id(error) == nil
       assert Ch.Error.header(error, "Retry-After") == "30"
-      assert Ch.Error.kind(error) == :server
+      assert Ch.Error.classify(error) == :server
       assert {"x-proxy-id", "test-proxy"} in headers
     end
 
@@ -360,7 +360,7 @@ defmodule Ch.FaultsTest do
         :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
 
         assert {:error, %Mint.TransportError{reason: :timeout} = error} = Task.await(select)
-        assert Ch.Error.kind(error) == :timeout
+        assert Ch.Error.classify(error) == :timeout
       end)
     end
 
@@ -388,7 +388,7 @@ defmodule Ch.FaultsTest do
         :ok = :gen_tcp.close(mint)
 
         assert {:error, %Mint.TransportError{reason: :closed} = error} = Task.await(select)
-        assert Ch.Error.kind(error) == :connection
+        assert Ch.Error.classify(error) == :connection
       end)
     end
 
@@ -694,11 +694,11 @@ defmodule Ch.FaultsTest do
                status: 400,
                headers: headers,
                code: nil,
-               name: "SYNTAX_ERROR",
-               query_id: query_id,
                message: "Code: 62. DB::Exception: Syntax error:" <> _
-             } = Task.await(stream)
+             } = error = Task.await(stream)
 
+      assert Ch.Error.name(error) == "SYNTAX_ERROR"
+      query_id = Ch.Error.query_id(error)
       assert {"x-clickhouse-query-id", query_id} in headers
       assert is_binary(query_id) and query_id != ""
     end

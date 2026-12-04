@@ -31,6 +31,7 @@ defmodule Ch.ErrorTest do
     error = Error.exception("prepared statements are not supported")
 
     assert Error.name(error) == nil
+    assert Error.query_id(error) == nil
     assert Error.header(error, "Retry-After") == nil
     assert Error.name(Error.exception("Code: 503. Proxy unavailable (BAD_GATEWAY)")) == nil
 
@@ -41,13 +42,13 @@ defmodule Ch.ErrorTest do
   end
 
   test "classifies remaining connection and server exceptions and falls back for other errors" do
-    assert Error.kind(%DBConnection.ConnectionError{}) == :connection
-    assert Error.kind(%Mint.HTTPError{reason: :closed}) == :connection
-    assert Error.kind(%Mint.TransportError{reason: :econnrefused}) == :connection
-    assert Error.kind(%Mint.TransportError{reason: :etimedout}) == :timeout
-    assert Error.kind(%Error{code: 62}) == :server
-    assert Error.kind(Error.exception("prepared statements are not supported")) == :unknown
-    assert Error.kind(RuntimeError.exception("timeout")) == :unknown
+    assert Error.classify(%DBConnection.ConnectionError{}) == :connection
+    assert Error.classify(%Mint.HTTPError{reason: :closed}) == :connection
+    assert Error.classify(%Mint.TransportError{reason: :econnrefused}) == :connection
+    assert Error.classify(%Mint.TransportError{reason: :etimedout}) == :timeout
+    assert Error.classify(%Error{code: 62}) == :server
+    assert Error.classify(Error.exception("prepared statements are not supported")) == :unknown
+    assert Error.classify(RuntimeError.exception("timeout")) == :unknown
   end
 
   test "recognizes a checkout deadline without a DBConnection queue timeout reason" do
@@ -56,13 +57,13 @@ defmodule Ch.ErrorTest do
         "connection not available because deadline reached while in queue"
       )
 
-    assert Error.kind(error) == :pool_timeout
+    assert Error.classify(error) == :pool_timeout
 
     error =
       DBConnection.ConnectionError.exception(
         "connection is closed because of an error, disconnect or timeout"
       )
 
-    assert Error.kind(error) == :connection
+    assert Error.classify(error) == :connection
   end
 end

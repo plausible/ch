@@ -87,7 +87,7 @@ defmodule Ch do
 
   @doc """
   Runs a query and returns the result as `{:ok, %Ch.Result{}}` or
-  `{:error, Exception.t()}` if the query fails. Use `Ch.Error.kind/1` to
+  `{:error, Exception.t()}` if the query fails. Use `Ch.Error.classify/1` to
   classify a returned exception.
 
   See `t:query_option/0` for available options.

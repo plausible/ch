@@ -1,6 +1,6 @@
 defmodule Ch.Error do
   @moduledoc "Error struct for HTTP failures and client errors."
-  defexception [:code, :message, :status, :headers, :name, :query_id]
+  defexception [:code, :message, :status, :headers]
 
   @typedoc """
   The Error struct. See [ErrorCodes.cpp](https://github.com/ClickHouse/ClickHouse/blob/5ce532e6f930c6f7fbdfa98b0327cc007df894b7/src/Common/ErrorCodes.cpp#) for possible errors.
@@ -11,19 +11,15 @@ defmodule Ch.Error do
     * `:message` - The HTTP response body or the client error message
     * `:status` - The HTTP response status, or `nil` for client errors
     * `:headers` - The HTTP response headers with lowercase names, or `nil` for client errors
-    * `:name` - The symbolic ClickHouse error name from the plain-text response body, if available
-    * `:query_id` - The query ID from the `x-clickhouse-query-id` response header, if available
   """
   @type t :: %__MODULE__{
           code: non_neg_integer | nil,
           message: String.t(),
           status: Mint.Types.status() | nil,
-          headers: Mint.Types.headers() | nil,
-          name: String.t() | nil,
-          query_id: String.t() | nil
+          headers: Mint.Types.headers() | nil
         }
 
-  @typedoc "Category of a query failure returned by `kind/1`."
+  @typedoc "Category of a query failure returned by `classify/1`."
   @type kind :: :timeout | :pool_timeout | :connection | :server | :unknown
 
   @doc """
@@ -32,8 +28,15 @@ defmodule Ch.Error do
   code header is missing.
   """
   @spec name(t()) :: String.t() | nil
-  def name(%__MODULE__{name: name}) when is_binary(name), do: name
   def name(%__MODULE__{message: message}), do: exception_name(message)
+
+  @doc """
+  Returns the query ID sent in the ClickHouse response, or `nil` if absent.
+  """
+  @spec query_id(t()) :: String.t() | nil
+  def query_id(%__MODULE__{headers: headers}) do
+    response_header(headers, "x-clickhouse-query-id")
+  end
 
   @doc """
   Returns the first HTTP response header value for the given case-insensitive
@@ -57,39 +60,36 @@ defmodule Ch.Error do
     * `:server` - An HTTP error response from ClickHouse or a proxy.
     * `:unknown` - Other errors, including local `Ch.Error` exceptions.
   """
-  @spec kind(term()) :: kind()
-  def kind(%Mint.TransportError{reason: reason}) when reason in [:timeout, :etimedout],
+  @spec classify(term()) :: kind()
+  def classify(%Mint.TransportError{reason: reason}) when reason in [:timeout, :etimedout],
     do: :timeout
 
-  def kind(%DBConnection.ConnectionError{reason: :queue_timeout}), do: :pool_timeout
+  def classify(%DBConnection.ConnectionError{reason: :queue_timeout}), do: :pool_timeout
 
   # DBConnection uses its default reason when checkout reaches the deadline.
-  def kind(%DBConnection.ConnectionError{
+  def classify(%DBConnection.ConnectionError{
         message: "connection not available because deadline reached while in queue"
       }),
       do: :pool_timeout
 
-  def kind(%DBConnection.ConnectionError{}), do: :connection
-  def kind(%Mint.TransportError{}), do: :connection
-  def kind(%Mint.HTTPError{}), do: :connection
+  def classify(%DBConnection.ConnectionError{}), do: :connection
+  def classify(%Mint.TransportError{}), do: :connection
+  def classify(%Mint.HTTPError{}), do: :connection
 
-  def kind(%__MODULE__{status: status, code: code}) when is_integer(status) or is_integer(code),
-    do: :server
+  def classify(%__MODULE__{status: status, code: code})
+      when is_integer(status) or is_integer(code),
+      do: :server
 
-  def kind(_error), do: :unknown
+  def classify(_error), do: :unknown
 
   @doc false
   @spec new(Mint.Types.status(), Mint.Types.headers(), iodata) :: t
   def new(status, headers, data) do
-    message = IO.iodata_to_binary(data)
-
     %__MODULE__{
       status: status,
       headers: headers,
-      message: message,
       code: exception_code(headers),
-      name: exception_name(message),
-      query_id: response_header(headers, "x-clickhouse-query-id")
+      message: IO.iodata_to_binary(data)
     }
   end
 
