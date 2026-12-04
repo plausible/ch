@@ -76,6 +76,7 @@ defmodule Ch.Query do
   command_union =
     statements
     |> Enum.map(fn {_, command} -> command end)
+    |> Enum.uniq()
     |> Enum.reduce(&{:|, [], [&1, &2]})
 
   @typedoc """
@@ -365,11 +366,13 @@ defimpl DBConnection.Query, for: Ch.Query do
         %Result{num_rows: length(rows), rows: rows, command: command, headers: headers}
 
       "RowBinaryWithNamesAndTypes" ->
-        [names | rows] = data |> IO.iodata_to_binary() |> RowBinary.decode_names_and_rows()
+        [names, types | rows] =
+          data |> IO.iodata_to_binary() |> RowBinary.decode_names_and_types_and_rows()
 
         %Result{
           num_rows: length(rows),
           columns: names,
+          types: types,
           rows: rows,
           command: command,
           headers: headers

@@ -44,7 +44,7 @@ defmodule Ch.StreamTest do
         DBConnection.run(conn, fn conn ->
           conn
           |> Ch.stream(
-            "select repeat('abc', 500000) from numbers({count:UInt64})",
+            "select repeat('abc', 500000) as value from numbers({count:UInt64})",
             %{"count" => 10},
             query_options
           )
@@ -52,6 +52,8 @@ defmodule Ch.StreamTest do
         end)
 
       expected_string = String.duplicate("abc", 500_000)
+
+      assert Enum.all?(results, &match?(%Result{columns: ["value"], types: ["String"]}, &1))
 
       assert results |> Enum.map(fn %Result{rows: rows} -> rows end) |> List.flatten() ==
                List.duplicate(expected_string, 10)
