@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `Ch.Error.query_id/1` to read the ClickHouse query ID from an error response. https://github.com/plausible/ch/pull/488
+
 ## 0.9.4 (2026-12-02)
 
 - Retry pooled queries only when a closed connection is detected before sending. Timeouts and connection closes while reading the response now return errors. https://github.com/plausible/ch/pull/483

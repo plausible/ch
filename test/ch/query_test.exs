@@ -577,8 +577,12 @@ defmodule Ch.QueryTest do
       assert {:error, %Ch.Error{}} = Ch.query(conn, "SELECT 123 + 'a'", [], query_options)
     end
 
-    test "error code", %{conn: conn, query_options: query_options} do
-      assert {:error, %Ch.Error{code: 62}} = Ch.query(conn, "wat", [], query_options)
+    test "ClickHouse error code and query ID", %{conn: conn, query_options: query_options} do
+      query_id = "ch-error-test-#{System.unique_integer([:positive])}"
+      options = Keyword.put(query_options, :settings, query_id: query_id)
+
+      assert {:error, %Ch.Error{code: 62} = error} = Ch.query(conn, "wat", [], options)
+      assert Ch.Error.query_id(error) == query_id
     end
 
     test "mixed-case x-clickhouse-format overrides the default", %{

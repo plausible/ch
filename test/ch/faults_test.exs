@@ -323,8 +323,9 @@ defmodule Ch.FaultsTest do
                 headers: headers,
                 code: nil,
                 message: ^body
-              }} = Task.await(query)
+              } = error} = Task.await(query)
 
+      assert Ch.Error.query_id(error) == nil
       assert {"retry-after", "30"} in headers
       assert {"x-proxy-id", "test-proxy"} in headers
     end
@@ -688,10 +689,11 @@ defmodule Ch.FaultsTest do
                headers: headers,
                code: nil,
                message: "Code: 62. DB::Exception: Syntax error:" <> _
-             } = Task.await(stream)
+             } = error = Task.await(stream)
 
-      assert {_, query_id} = List.keyfind(headers, "x-clickhouse-query-id", 0)
-      assert query_id != ""
+      query_id = Ch.Error.query_id(error)
+      assert {"x-clickhouse-query-id", query_id} in headers
+      assert is_binary(query_id) and query_id != ""
     end
   end
 
