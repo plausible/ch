@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve INSERT payloads with mixed-case keywords, leading SQL comments or whitespace, and split iodata. https://github.com/plausible/ch/pull/470
+
 ## 0.9.4 (2026-12-02)
 
 - Retry pooled queries only when a closed connection is detected before sending. Timeouts and connection closes while reading the response now return errors. https://github.com/plausible/ch/pull/483
