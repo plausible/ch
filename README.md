@@ -341,12 +341,3 @@ Ch.query!(pid, "INSERT INTO ch_datetimes(name, datetime) FORMAT RowBinary", rows
 } =
   Ch.query!(pid, "SELECT name, CAST(datetime as DateTime('UTC')) FROM ch_datetimes")
 ```
-
-## Tests
-
-The full CI suite includes the Toxiproxy integration test.
-
-```sh
-docker compose up -d
-mix test --include slow --include toxiproxy
-```
