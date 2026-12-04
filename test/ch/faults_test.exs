@@ -34,10 +34,8 @@ defmodule Ch.FaultsTest do
 
       log =
         capture_async_log(fn ->
-          assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout} = error} =
+          assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
                    Ch.query(conn, "select 1 + 1", [], query_options)
-
-          assert Ch.Error.classify(error) == :pool_timeout
 
           # make the server reachable
           {:ok, listen} = :gen_tcp.listen(port, @socket_opts)
@@ -330,7 +328,6 @@ defmodule Ch.FaultsTest do
       assert Ch.Error.name(error) == nil
       assert Ch.Error.query_id(error) == nil
       assert Ch.Error.header(error, "Retry-After") == "30"
-      assert Ch.Error.classify(error) == :server
       assert {"x-proxy-id", "test-proxy"} in headers
     end
 
@@ -359,8 +356,7 @@ defmodule Ch.FaultsTest do
         :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
         :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
 
-        assert {:error, %Mint.TransportError{reason: :timeout} = error} = Task.await(select)
-        assert Ch.Error.classify(error) == :timeout
+        assert {:error, %Mint.TransportError{reason: :timeout}} = Task.await(select)
       end)
     end
 
@@ -387,8 +383,7 @@ defmodule Ch.FaultsTest do
         :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
         :ok = :gen_tcp.close(mint)
 
-        assert {:error, %Mint.TransportError{reason: :closed} = error} = Task.await(select)
-        assert Ch.Error.classify(error) == :connection
+        assert {:error, %Mint.TransportError{reason: :closed}} = Task.await(select)
       end)
     end
 

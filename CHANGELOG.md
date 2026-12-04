@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add helpers to read the ClickHouse error name, query ID, and response headers from a `Ch.Error` and classify query failures with `Ch.Error.classify/1`. https://github.com/plausible/ch/pull/488
+- Add helpers to read the ClickHouse error name, query ID, and response headers from a `Ch.Error`. https://github.com/plausible/ch/pull/488
 
 ## 0.9.4 (2026-12-02)
 

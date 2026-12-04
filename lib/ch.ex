@@ -87,8 +87,7 @@ defmodule Ch do
 
   @doc """
   Runs a query and returns the result as `{:ok, %Ch.Result{}}` or
-  `{:error, Exception.t()}` if the query fails. Use `Ch.Error.classify/1` to
-  classify a returned exception.
+  `{:error, Exception.t()}` if there was a database error.
 
   See `t:query_option/0` for available options.
   """
@@ -105,8 +104,8 @@ defmodule Ch do
   end
 
   @doc """
-  Runs a query and returns the result or raises an exception if the query fails.
-  See `query/4`.
+  Runs a query and returns the result or raises `Ch.Error` if
+  there was an error. See `query/4`.
   """
   @doc since: "0.1.0"
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()

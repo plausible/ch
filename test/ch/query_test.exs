@@ -581,7 +581,6 @@ defmodule Ch.QueryTest do
       assert {:error, %Ch.Error{code: 62} = error} =
                Ch.query(conn, "wat", [], query_options)
 
-      assert Ch.Error.classify(error) == :server
       assert Ch.Error.name(error) == "SYNTAX_ERROR"
       query_id = Ch.Error.query_id(error)
       assert is_binary(query_id) and query_id != ""

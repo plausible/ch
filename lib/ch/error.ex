@@ -19,9 +19,6 @@ defmodule Ch.Error do
           headers: Mint.Types.headers() | nil
         }
 
-  @typedoc "Category of a query failure returned by `classify/1`."
-  @type kind :: :timeout | :pool_timeout | :connection | :server | :unknown
-
   @doc """
   Returns the symbolic ClickHouse error name, such as `"SYNTAX_ERROR"`, when
   present in the plain-text exception. This also works when the numeric error
@@ -47,40 +44,6 @@ defmodule Ch.Error do
   def header(%__MODULE__{headers: headers}, name) do
     response_header(headers, String.downcase(name, :ascii))
   end
-
-  @doc """
-  Classifies an error returned by `Ch.query/4` or raised by `Ch.query!/4`.
-
-    * `:timeout` - The transport reported a timeout.
-    * `:pool_timeout` - DBConnection dropped the request from the queue or the
-      deadline elapsed before checkout completed.
-    * `:connection` - DBConnection, Mint's transport, or Mint's HTTP protocol
-      reported a connection failure. A closed socket can also occur when a
-      DBConnection deadline expires.
-    * `:server` - An HTTP error response from ClickHouse or a proxy.
-    * `:unknown` - Other errors, including local `Ch.Error` exceptions.
-  """
-  @spec classify(term()) :: kind()
-  def classify(%Mint.TransportError{reason: reason}) when reason in [:timeout, :etimedout],
-    do: :timeout
-
-  def classify(%DBConnection.ConnectionError{reason: :queue_timeout}), do: :pool_timeout
-
-  # DBConnection uses its default reason when checkout reaches the deadline.
-  def classify(%DBConnection.ConnectionError{
-        message: "connection not available because deadline reached while in queue"
-      }),
-      do: :pool_timeout
-
-  def classify(%DBConnection.ConnectionError{}), do: :connection
-  def classify(%Mint.TransportError{}), do: :connection
-  def classify(%Mint.HTTPError{}), do: :connection
-
-  def classify(%__MODULE__{status: status, code: code})
-      when is_integer(status) or is_integer(code),
-      do: :server
-
-  def classify(_error), do: :unknown
 
   @doc false
   @spec new(Mint.Types.status(), Mint.Types.headers(), iodata) :: t
