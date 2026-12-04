@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add helpers to read the ClickHouse error name, query ID, and response headers from a `Ch.Error`. https://github.com/plausible/ch/pull/488
+- Add `Ch.Error.query_id/1` to read the ClickHouse query ID from an error response. https://github.com/plausible/ch/pull/488
 
 ## 0.9.4 (2026-12-02)
 

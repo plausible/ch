@@ -304,7 +304,7 @@ defmodule Ch.FaultsTest do
       query = Task.async(fn -> Ch.query(conn, "select 1", [], query_options) end)
       _request = intercept_packets(mint)
 
-      body = "Too many requests (RATE_LIMITED)"
+      body = "Too many requests"
 
       :ok =
         :gen_tcp.send(mint, [
@@ -325,9 +325,8 @@ defmodule Ch.FaultsTest do
                 message: ^body
               } = error} = Task.await(query)
 
-      assert Ch.Error.name(error) == nil
       assert Ch.Error.query_id(error) == nil
-      assert Ch.Error.header(error, "Retry-After") == "30"
+      assert {"retry-after", "30"} in headers
       assert {"x-proxy-id", "test-proxy"} in headers
     end
 
@@ -692,7 +691,6 @@ defmodule Ch.FaultsTest do
                message: "Code: 62. DB::Exception: Syntax error:" <> _
              } = error = Task.await(stream)
 
-      assert Ch.Error.name(error) == "SYNTAX_ERROR"
       query_id = Ch.Error.query_id(error)
       assert {"x-clickhouse-query-id", query_id} in headers
       assert is_binary(query_id) and query_id != ""

@@ -577,16 +577,13 @@ defmodule Ch.QueryTest do
       assert {:error, %Ch.Error{}} = Ch.query(conn, "SELECT 123 + 'a'", [], query_options)
     end
 
-    test "ClickHouse error metadata and helpers", %{conn: conn, query_options: query_options} do
-      assert {:error, %Ch.Error{code: 62} = error} =
+    test "ClickHouse error code and query ID", %{conn: conn, query_options: query_options} do
+      assert {:error, %Ch.Error{code: 62, headers: headers} = error} =
                Ch.query(conn, "wat", [], query_options)
 
-      assert Ch.Error.name(error) == "SYNTAX_ERROR"
       query_id = Ch.Error.query_id(error)
       assert is_binary(query_id) and query_id != ""
-      assert Ch.Error.header(error, "X-ClickHouse-Query-Id") == query_id
-      assert Ch.Error.header(error, "X-ClickHouse-Exception-Code") == "62"
-      assert Ch.Error.header(error, "Retry-After") == nil
+      assert {"x-clickhouse-query-id", query_id} in headers
     end
 
     test "mixed-case x-clickhouse-format overrides the default", %{
