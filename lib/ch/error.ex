@@ -27,13 +27,13 @@ defmodule Ch.Error do
   present in the plain-text exception. This also works when the numeric error
   code header is missing.
   """
-  @spec name(t()) :: String.t() | nil
+  @spec name(t) :: String.t() | nil
   def name(%__MODULE__{message: message}), do: exception_name(message)
 
   @doc """
   Returns the query ID sent in the ClickHouse response, or `nil` if absent.
   """
-  @spec query_id(t()) :: String.t() | nil
+  @spec query_id(t) :: String.t() | nil
   def query_id(%__MODULE__{headers: headers}) do
     response_header(headers, "x-clickhouse-query-id")
   end
@@ -43,7 +43,7 @@ defmodule Ch.Error do
   name, or `nil` if absent. The value is returned as received. For example,
   `header(error, "Retry-After")` may return `"30"`.
   """
-  @spec header(t(), String.t()) :: String.t() | nil
+  @spec header(t, String.t()) :: String.t() | nil
   def header(%__MODULE__{headers: headers}, name) do
     response_header(headers, String.downcase(name, :ascii))
   end
