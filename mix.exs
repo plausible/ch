@@ -2,7 +2,7 @@ defmodule Ch.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/plausible/ch"
-  @version "0.9.3"
+  @version "0.9.4"
 
   def project do
     [
@@ -36,11 +36,11 @@ defmodule Ch.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:mint, "~> 1.8"},
+      {:mint, "~> 1.11"},
       {:db_connection, "~> 2.10.1"},
       {:jason, "~> 1.0"},
       {:decimal, "~> 3.0"},
-      {:ecto, "~> 3.14.0", optional: true},
+      {:ecto, "~> 3.15.0", optional: true},
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
       {:ex_doc, ">= 0.0.0", only: :docs},
       {:tz, "~> 0.28.1", only: [:dev, :test]},

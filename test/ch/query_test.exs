@@ -106,6 +106,23 @@ defmodule Ch.QueryTest do
                ).rows
     end
 
+    test "result types distinguish UUIDs from fixed strings", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      sql = """
+      SELECT
+        '30313233-3435-3637-3839-616263646566'::UUID AS id,
+        '0123456789abcdef'::FixedString(16) AS label
+      """
+
+      assert %Ch.Result{
+               columns: ["id", "label"],
+               types: ["UUID", "FixedString(16)"],
+               rows: [["0123456789abcdef", "0123456789abcdef"]]
+             } = Ch.query!(conn, sql, [], query_options)
+    end
+
     # https://clickhouse.com/docs/sql-reference/data-types/time
     @tag :time
     test "decode time", %{conn: conn, query_options: query_options} do
@@ -540,16 +557,32 @@ defmodule Ch.QueryTest do
 
       assert res.command == :select
       assert res.columns == ["number", "b"]
+      assert res.types == ["UInt64", "String"]
       assert res.rows == []
       assert res.num_rows == 0
+    end
+
+    test "result types require a decoded RowBinary header", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      assert %Ch.Result{types: nil, rows: [[1]]} =
+               Ch.query!(conn, "SELECT 1", [], Keyword.put(query_options, :types, ["UInt8"]))
+
+      assert %Ch.Result{types: nil} =
+               Ch.query!(conn, "SELECT 1", [], Keyword.put(query_options, :decode, false))
     end
 
     test "error struct", %{conn: conn, query_options: query_options} do
       assert {:error, %Ch.Error{}} = Ch.query(conn, "SELECT 123 + 'a'", [], query_options)
     end
 
-    test "error code", %{conn: conn, query_options: query_options} do
-      assert {:error, %Ch.Error{code: 62}} = Ch.query(conn, "wat", [], query_options)
+    test "ClickHouse error code and query ID", %{conn: conn, query_options: query_options} do
+      query_id = "ch-error-test-#{System.unique_integer([:positive])}"
+      options = Keyword.put(query_options, :settings, query_id: query_id)
+
+      assert {:error, %Ch.Error{code: 62} = error} = Ch.query(conn, "wat", [], options)
+      assert Ch.Error.query_id(error) == query_id
     end
 
     test "mixed-case x-clickhouse-format overrides the default", %{
@@ -571,6 +604,7 @@ defmodule Ch.QueryTest do
 
         assert IO.iodata_to_binary(result.data) == "1\n"
         assert result.columns == nil
+        assert result.types == nil
         assert :proplists.get_value("x-clickhouse-format", result.headers) == "CSV"
       end
     end

@@ -65,6 +65,7 @@ defmodule Ch.Types do
         #{name}()
 
     """
+    @doc since: if(name == :time, do: "0.5.0", else: "0.1.0")
     def unquote(name)(), do: unquote(name)
   end
 
@@ -81,6 +82,7 @@ defmodule Ch.Types do
       json()
 
   """
+  @doc since: "0.5.0"
   def json, do: :json
 
   @doc """
@@ -117,6 +119,7 @@ defmodule Ch.Types do
       datetime()
 
   """
+  @doc since: "0.1.0"
   def datetime, do: :datetime
 
   @doc """
@@ -132,6 +135,7 @@ defmodule Ch.Types do
       datetime("UTC")
 
   """
+  @doc since: "0.1.0"
   def datetime(timezone) when is_binary(timezone), do: {:datetime, timezone}
 
   @doc """
@@ -147,6 +151,7 @@ defmodule Ch.Types do
       datetime64(3)
 
   """
+  @doc since: "0.1.0"
   def datetime64(precision) when is_integer(precision), do: {:datetime64, precision}
 
   @doc """
@@ -162,6 +167,7 @@ defmodule Ch.Types do
       datetime64(3, "UTC")
 
   """
+  @doc since: "0.1.0"
   def datetime64(precision, timezone) when is_integer(precision) and is_binary(timezone) do
     {:datetime64, precision, timezone}
   end
@@ -179,6 +185,7 @@ defmodule Ch.Types do
       time64(3)
 
   """
+  @doc since: "0.5.0"
   def time64(precision) when is_integer(precision), do: {:time64, precision}
 
   @doc """
@@ -194,6 +201,7 @@ defmodule Ch.Types do
       fixed_string(16)
 
   """
+  @doc since: "0.1.0"
   def fixed_string(n) when is_integer(n), do: {:fixed_string, n}
 
   @doc """
@@ -209,6 +217,7 @@ defmodule Ch.Types do
       decimal(18, 4)
 
   """
+  @doc since: "0.1.0"
   def decimal(precision, scale) when is_integer(precision) and is_integer(scale) do
     {:decimal, precision, scale}
   end
@@ -238,6 +247,7 @@ defmodule Ch.Types do
         {:#{name}, 4}
 
     """
+    @doc since: "0.1.0"
     def unquote(name)(scale) when is_integer(scale), do: {unquote(name), scale}
   end
 
@@ -256,6 +266,7 @@ defmodule Ch.Types do
       array(u64())
 
   """
+  @doc since: "0.1.0"
   def array(type) when is_type(type), do: {:array, type}
 
   @doc """
@@ -271,6 +282,7 @@ defmodule Ch.Types do
       tuple([u64(), array(string())])
 
   """
+  @doc since: "0.1.0"
   def tuple(types) when is_list(types), do: {:tuple, types}
 
   @doc """
@@ -286,6 +298,7 @@ defmodule Ch.Types do
       variant([array(u64()), u64(), string()])
 
   """
+  @doc since: "0.5.0"
   def variant(types) when is_list(types), do: {:variant, build_variant(types)}
 
   @doc """
@@ -301,6 +314,7 @@ defmodule Ch.Types do
       map(string(), array(string()))
 
   """
+  @doc since: "0.1.0"
   def map(key_type, value_type) when is_type(key_type) and is_type(value_type) do
     {:map, key_type, value_type}
   end
@@ -318,6 +332,7 @@ defmodule Ch.Types do
       nullable(array(boolean()))
 
   """
+  @doc since: "0.1.0"
   def nullable(type) when is_type(type), do: {:nullable, type}
 
   @doc """
@@ -333,6 +348,7 @@ defmodule Ch.Types do
       low_cardinality(string())
 
   """
+  @doc since: "0.1.0"
   def low_cardinality(type) when is_type(type), do: {:low_cardinality, type}
 
   @doc """
@@ -348,6 +364,7 @@ defmodule Ch.Types do
       simple_aggregate_function("any", u8())
 
   """
+  @doc since: "0.1.0"
   def simple_aggregate_function(name, type) when is_binary(name) and is_type(type) do
     {:simple_aggregate_function, name, type}
   end
@@ -368,6 +385,7 @@ defmodule Ch.Types do
         #{name}([{"hello", 1}, {"world", 2}])
 
     """
+    @doc since: "0.1.0"
     def unquote(name)(mapping) when is_list(mapping), do: {unquote(name), mapping}
   end
 
@@ -387,6 +405,7 @@ defmodule Ch.Types do
       {:nullable, {:decimal, 18, 4}}
 
   """
+  @doc since: "0.1.0"
   def decode(type)
 
   for {encoded, decoded, []} <- types do
@@ -813,6 +832,7 @@ defmodule Ch.Types do
       "Nullable(Int8)"
 
   """
+  @doc since: "0.1.0"
   def encode(type)
 
   for {encoded, decoded, []} <- types do

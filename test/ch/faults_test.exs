@@ -258,85 +258,163 @@ defmodule Ch.FaultsTest do
   end
 
   describe "query" do
-    test "reconnects after timeout", %{
+    test "collects response trailers in headers", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      {:ok, conn} = Ch.start_link(port: port)
+      {:ok, mint} = :gen_tcp.accept(listen)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query =
+        Task.async(fn ->
+          Ch.query(conn, "select toUInt8(1)", [], [types: ["UInt8"]] ++ query_options)
+        end)
+
+      _request = intercept_packets(mint)
+
+      :ok =
+        :gen_tcp.send(mint, [
+          "HTTP/1.1 200 OK\r\n",
+          "X-ClickHouse-Format: RowBinary\r\n",
+          "Transfer-Encoding: chunked\r\n",
+          "Trailer: X-Proxy-Id\r\n\r\n",
+          "1\r\n",
+          <<1>>,
+          "\r\n1\r\n",
+          <<2>>,
+          "\r\n0\r\nX-Proxy-Id: test-proxy\r\n\r\n"
+        ])
+
+      assert {:ok, %Result{rows: [[1], [2]], headers: headers}} = Task.await(query)
+      assert {"x-clickhouse-format", "RowBinary"} in headers
+      assert {"x-proxy-id", "test-proxy"} in headers
+    end
+
+    test "preserves HTTP error metadata from a proxy", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      {:ok, conn} = Ch.start_link(port: port)
+      {:ok, mint} = :gen_tcp.accept(listen)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query = Task.async(fn -> Ch.query(conn, "select 1", [], query_options) end)
+      _request = intercept_packets(mint)
+
+      body = "Too many requests"
+
+      :ok =
+        :gen_tcp.send(mint, [
+          "HTTP/1.1 429 Too Many Requests\r\n",
+          "Retry-After: 30\r\n",
+          "Transfer-Encoding: chunked\r\n",
+          "Trailer: X-Proxy-Id\r\n\r\n",
+          "#{Integer.to_string(byte_size(body), 16)}\r\n",
+          body,
+          "\r\n0\r\nX-Proxy-Id: test-proxy\r\n\r\n"
+        ])
+
+      assert {:error,
+              %Ch.Error{
+                status: 429,
+                headers: headers,
+                code: nil,
+                message: ^body
+              } = error} = Task.await(query)
+
+      assert Ch.Error.query_id(error) == nil
+      assert {"retry-after", "30"} in headers
+      assert {"x-proxy-id", "test-proxy"} in headers
+    end
+
+    test "returns a query error after a response timeout", %{
       port: port,
       listen: listen,
       clickhouse: clickhouse,
       query_options: query_options
     } do
-      log =
-        capture_async_log(fn ->
-          {:ok, conn} = Ch.start_link(port: port, timeout: 100)
+      capture_async_log(fn ->
+        {:ok, conn} = Ch.start_link(port: port, timeout: 100)
 
-          # connect
-          {:ok, mint} = :gen_tcp.accept(listen)
+        # connect
+        {:ok, mint} = :gen_tcp.accept(listen)
 
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+        # handshake
+        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+        :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
-          select =
-            Task.async(fn ->
-              Ch.query(conn, "select 1 + 1", [], query_options)
-            end)
+        select =
+          Task.async(fn ->
+            Ch.query(conn, "select 1 + 1", [], query_options)
+          end)
 
-          # failed select 1 + 1
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
+        # failed select 1 + 1
+        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+        :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
 
-          # reconnect
-          {:ok, mint} = :gen_tcp.accept(listen)
-
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          # select 1 + 1
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          assert {:ok, %Ch.Result{rows: [[2]]}} = Task.await(select)
-        end)
-
-      assert log =~ "disconnected: ** (Mint.TransportError) timeout"
+        assert {:error, %Mint.TransportError{reason: :timeout}} = Task.await(select)
+      end)
     end
 
-    test "reconnects after closed on response", ctx do
+    test "returns a query error after a closed response", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+
+      capture_async_log(fn ->
+        {:ok, conn} = Ch.start_link(port: port)
+
+        # connect
+        {:ok, mint} = :gen_tcp.accept(listen)
+
+        # handshake
+        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+        :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+        select =
+          Task.async(fn ->
+            Ch.query(conn, "select 1 + 1", [], query_options)
+          end)
+
+        # failed select 1 + 1
+        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+        :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
+        :ok = :gen_tcp.close(mint)
+
+        assert {:error, %Mint.TransportError{reason: :closed}} = Task.await(select)
+      end)
+    end
+
+    test "reconnects when the socket closes before a query", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, idle_interval: 60_000})
+      {:ok, stale} = :gen_tcp.accept(listen, 5_000)
+
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(stale))
+      :ok = :gen_tcp.send(stale, intercept_packets(clickhouse))
+      :ok = DBConnection.run(conn, fn _conn -> :ok end)
+
+      :ok = :gen_tcp.shutdown(stale, :write)
+      # Give the loopback FIN time to arrive while keeping the read side open.
+      Process.sleep(50)
 
       log =
         capture_async_log(fn ->
-          {:ok, conn} = Ch.start_link(port: port)
+          select = Task.async(fn -> Ch.query(conn, "select 1 + 1", [], query_options) end)
+          assert_receive {:tcp_closed, ^stale}, 5_000
+          refute_received {:tcp, ^stale, _bytes}
+          {:ok, fresh} = :gen_tcp.accept(listen, 5_000)
 
-          # connect
-          {:ok, mint} = :gen_tcp.accept(listen)
+          # Handshake on the replacement socket.
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(fresh))
+          :ok = :gen_tcp.send(fresh, intercept_packets(clickhouse))
 
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+          # Forward the query and its response.
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(fresh))
+          :ok = :gen_tcp.send(fresh, intercept_packets(clickhouse))
 
-          select =
-            Task.async(fn ->
-              Ch.query(conn, "select 1 + 1", [], query_options)
-            end)
-
-          # failed select 1 + 1
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
-          :ok = :gen_tcp.close(mint)
-
-          # reconnect
-          {:ok, mint} = :gen_tcp.accept(listen)
-
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          # select 1 + 1
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          assert {:ok, %{rows: [[2]]}} = Task.await(select)
+          assert {:ok, %Ch.Result{rows: [[2]]}} = Task.await(select)
         end)
 
       assert log =~ "disconnected: ** (Mint.TransportError) socket closed"
@@ -405,67 +483,32 @@ defmodule Ch.FaultsTest do
     test "reconnects after closed before streaming request", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
 
+      test = self()
       rows = [[1, 2], [3, 4]]
-      stream = Stream.map(rows, fn row -> Ch.RowBinary.encode_row(row, [:u8, :u8]) end)
 
-      log =
-        capture_async_log(fn ->
-          {:ok, conn} = Ch.start_link(database: Ch.Test.database(), port: port)
-
-          # connect
-          {:ok, mint} = :gen_tcp.accept(listen)
-
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          # disconnect before insert
-          :ok = :gen_tcp.close(mint)
-
-          insert =
-            Task.async(fn ->
-              Ch.query(
-                conn,
-                "insert into unknown_table(a,b) format RowBinary",
-                stream,
-                Keyword.merge(query_options, encode: false)
-              )
-            end)
-
-          # reconnect
-          {:ok, mint} = :gen_tcp.accept(listen)
-
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          # insert
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          assert {:error, %Ch.Error{code: 60, message: message}} = Task.await(insert)
-          assert message =~ ~r/UNKNOWN_TABLE/
+      stream =
+        Stream.map(rows, fn row ->
+          send(test, {:encoded, row})
+          Ch.RowBinary.encode_row(row, [:u8, :u8])
         end)
 
-      assert log =~ "disconnected: ** (Mint.TransportError) socket closed"
-    end
-
-    test "reconnects after closed while streaming request", ctx do
-      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
-
-      rows = [[1, 2], [3, 4]]
-      stream = Stream.map(rows, fn row -> Ch.RowBinary.encode_row(row, [:u8, :u8]) end)
-
       log =
         capture_async_log(fn ->
-          {:ok, conn} = Ch.start_link(database: Ch.Test.database(), port: port)
+          {:ok, conn} =
+            Ch.start_link(database: Ch.Test.database(), port: port, idle_interval: 60_000)
 
           # connect
-          {:ok, mint} = :gen_tcp.accept(listen)
+          {:ok, stale} = :gen_tcp.accept(listen, 5_000)
 
           # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(stale))
+          :ok = :gen_tcp.send(stale, intercept_packets(clickhouse))
+
+          # disconnect before insert
+          :ok = DBConnection.run(conn, fn _conn -> :ok end)
+          :ok = :gen_tcp.shutdown(stale, :write)
+          # Give the loopback FIN time to arrive while keeping the read side open.
+          Process.sleep(50)
 
           insert =
             Task.async(fn ->
@@ -477,23 +520,23 @@ defmodule Ch.FaultsTest do
               )
             end)
 
-          # close after first packet from mint arrives
-          assert_receive {:tcp, ^mint, _packet}
-          :ok = :gen_tcp.close(mint)
-
           # reconnect
-          {:ok, mint} = :gen_tcp.accept(listen)
+          {:ok, mint} = :gen_tcp.accept(listen, 5_000)
 
           # handshake
           :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
           :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
-          # insert
+          # The stale socket was detected before sending, so the insert can be attempted safely.
           :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
           :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
           assert {:error, %Ch.Error{code: 60, message: message}} = Task.await(insert)
           assert message =~ ~r/UNKNOWN_TABLE/
+          assert_receive {:encoded, [1, 2]}
+          assert_receive {:encoded, [3, 4]}
+          refute_received {:encoded, _row}
+          refute_received {:tcp, ^stale, _bytes}
         end)
 
       assert log =~ "disconnected: ** (Mint.TransportError) socket closed"
@@ -543,6 +586,135 @@ defmodule Ch.FaultsTest do
                  " Expected \"#{expected_name}\" but got \"not-#{expected_name}\"!" <>
                  " Connection pooling might be unstable."
     end
+  end
+
+  describe "lost INSERT acknowledgements" do
+    @describetag capture_log: true
+
+    setup %{port: port} do
+      direct = start_supervised!({Ch, database: Ch.Test.database()}, id: :direct)
+      table = "insert_retry_#{System.unique_integer([:positive])}"
+      Ch.query!(direct, "CREATE TABLE #{table}(n UInt8) ENGINE Memory")
+      on_exit(fn -> Ch.Test.query("DROP TABLE IF EXISTS #{table}") end)
+
+      conn =
+        start_supervised!(
+          {Ch, port: port, database: Ch.Test.database(), idle_interval: 60_000},
+          id: :proxied
+        )
+
+      {:ok, conn: conn, direct: direct, table: table}
+    end
+
+    test "does not replay an ordinary INSERT", ctx do
+      assert_lost_acknowledgement(ctx, fn ->
+        Ch.query!(ctx.conn, "INSERT INTO #{ctx.table} VALUES (42)", [], ctx.query_options)
+      end)
+    end
+
+    test "does not replay an Enumerable RowBinary INSERT", ctx do
+      data = Stream.map([[42]], &Ch.RowBinary.encode_row(&1, ["UInt8"]))
+      options = Keyword.put(ctx.query_options, :encode, false)
+
+      assert_lost_acknowledgement(ctx, fn ->
+        Ch.query!(ctx.conn, "INSERT INTO #{ctx.table} FORMAT RowBinary", data, options)
+      end)
+    end
+
+    test "does not replay a Collectable INSERT at EOF", ctx do
+      chunks = [Ch.RowBinary.encode_row([42], ["UInt8"])]
+      options = Keyword.put(ctx.query_options, :encode, false)
+
+      assert_lost_acknowledgement(ctx, fn ->
+        DBConnection.run(ctx.conn, fn conn ->
+          Enum.into(
+            chunks,
+            Ch.stream(conn, "INSERT INTO #{ctx.table} FORMAT RowBinary", [], options)
+          )
+        end)
+      end)
+    end
+  end
+
+  describe "stream" do
+    test "returns the transport error when declaration times out", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+      opts = Keyword.put(query_options, :timeout, 200)
+
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      capture_async_log(fn ->
+        stream =
+          Task.async(fn ->
+            assert_raise Mint.TransportError, fn ->
+              DBConnection.run(conn, fn conn ->
+                conn |> Ch.stream("SELECT 1", [], opts) |> Enum.to_list()
+              end)
+            end
+          end)
+
+        _request = intercept_packets(mint)
+        assert %Mint.TransportError{reason: :timeout} = Task.await(stream)
+      end)
+    end
+
+    test "preserves ClickHouse error metadata without the exception code header", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      {:ok, conn} = Ch.start_link(port: port)
+      {:ok, mint} = :gen_tcp.accept(listen)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      stream =
+        Task.async(fn ->
+          assert_raise Ch.Error, fn ->
+            DBConnection.run(conn, fn conn ->
+              conn |> Ch.stream("select ", [], query_options) |> Enum.to_list()
+            end)
+          end
+        end)
+
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      response = intercept_packets(clickhouse)
+      response = Regex.replace(~r/^x-clickhouse-exception-code: [^\r\n]+\r\n/im, response, "")
+      :ok = :gen_tcp.send(mint, response)
+
+      assert %Ch.Error{
+               status: 400,
+               headers: headers,
+               code: nil,
+               message: "Code: 62. DB::Exception: Syntax error:" <> _
+             } = error = Task.await(stream)
+
+      query_id = Ch.Error.query_id(error)
+      assert {"x-clickhouse-query-id", query_id} in headers
+      assert is_binary(query_id) and query_id != ""
+    end
+  end
+
+  defp assert_lost_acknowledgement(ctx, insert) do
+    {:ok, mint} = :gen_tcp.accept(ctx.listen, 5_000)
+
+    # Forward the handshake.
+    :ok = :gen_tcp.send(ctx.clickhouse, intercept_packets(mint))
+    :ok = :gen_tcp.send(mint, intercept_packets(ctx.clickhouse))
+
+    task = Task.async(fn -> assert_raise Mint.TransportError, insert end)
+    :ok = :gen_tcp.send(ctx.clickhouse, intercept_packets(mint))
+
+    # ClickHouse committed the INSERT, but its successful response never reaches Ch.
+    response = intercept_packets(ctx.clickhouse)
+    assert response =~ "HTTP/1.1 200"
+    assert Ch.query!(ctx.direct, "SELECT count(*) FROM #{ctx.table}").rows == [[1]]
+    :ok = :gen_tcp.close(mint)
+
+    assert %Mint.TransportError{reason: :closed} = Task.await(task)
+    assert Ch.query!(ctx.direct, "SELECT count(*) FROM #{ctx.table}").rows == [[1]]
   end
 
   defp first_byte(binary) do
