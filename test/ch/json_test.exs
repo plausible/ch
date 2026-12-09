@@ -398,7 +398,11 @@ defmodule Ch.JSONTest do
 
       assert [[server_type]] = rows
       type = Ch.Types.decode(ddl)
-      assert IO.iodata_to_binary(Ch.Types.encode(type)) == server_type, ddl
+
+      # ClickHouse's canonical type name is not stable across versions: it started
+      # backquoting more keywords (`from`, `not`, `as`, ...) between 26.3 and 26.12.
+      # Compare the decoded types instead of the rendered text.
+      assert Ch.Types.decode(IO.iodata_to_binary(Ch.Types.encode(type))) == type, ddl
       assert Ch.Types.decode(server_type) == type, ddl
     end
   end
