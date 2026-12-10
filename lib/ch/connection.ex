@@ -8,6 +8,7 @@ defmodule Ch.Connection do
   @user_agent "ch/" <> Mix.Project.config()[:version]
 
   @typep conn :: HTTP.t()
+  @typep deadline :: integer | :infinity
 
   @impl DBConnection
   @spec connect([Ch.start_option()]) :: {:ok, conn} | {:error, Error.t() | Mint.Types.error()}
@@ -442,7 +443,7 @@ defmodule Ch.Connection do
     end
   end
 
-  @spec recv_all(conn, integer() | :infinity, [Mint.Types.response()]) ::
+  @spec recv_all(conn, deadline, [Mint.Types.response()]) ::
           {:ok, conn, [response]} | {:disconnect, Mint.Types.error(), conn}
   defp recv_all(conn, deadline, responses) do
     recv_all(conn, deadline, responses, nil, [], [])
@@ -474,6 +475,7 @@ defmodule Ch.Connection do
     end
   end
 
+  @spec remaining_timeout(deadline) :: timeout
   defp remaining_timeout(:infinity), do: :infinity
   defp remaining_timeout(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
 
