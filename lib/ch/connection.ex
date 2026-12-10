@@ -317,7 +317,7 @@ defmodule Ch.Connection do
 
   defp execute(%Query{}, {:stream, ref, :abort}, _opts, conn) do
     # An empty chunk checks that this connection owns the request without finishing it.
-    case HTTP.stream_request_body(conn, ref, "") do
+    case HTTP.stream_request_body(conn, ref, []) do
       {:ok, conn} ->
         error =
           DBConnection.ConnectionError.exception(
