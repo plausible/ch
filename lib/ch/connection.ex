@@ -465,7 +465,7 @@ defmodule Ch.Connection do
   end
 
   defp recv_all(conn, deadline, [], status, headers, data) do
-    case recv_before_deadline(conn, deadline) do
+    case HTTP.recv(conn, 0, remaining_timeout(deadline)) do
       {:ok, conn, responses} ->
         recv_all(conn, deadline, responses, status, headers, data)
 
@@ -474,17 +474,9 @@ defmodule Ch.Connection do
     end
   end
 
-  defp recv_before_deadline(conn, :infinity), do: HTTP.recv(conn, 0, :infinity)
-
-  defp recv_before_deadline(conn, deadline) do
-    timeout = deadline - System.monotonic_time(:millisecond)
-
-    if timeout > 0 do
-      HTTP.recv(conn, 0, timeout)
-    else
-      {:error, conn, Mint.TransportError.exception(reason: :timeout), []}
-    end
-  end
+  @spec remaining_timeout(deadline) :: timeout
+  defp remaining_timeout(:infinity), do: :infinity
+  defp remaining_timeout(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
 
   defp maybe_put_private(conn, _k, nil), do: conn
   defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)
