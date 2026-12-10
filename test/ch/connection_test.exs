@@ -370,15 +370,13 @@ defmodule Ch.ConnectionTest do
       stmt = "insert into #{table}(a, b) format RowBinary"
 
       types = ["UInt8", "String"]
-      rows = [[1, "a"], [2, "b"]]
+      rows = [[1, "a"], [2, "RowBinary"]]
       data = RowBinary.encode_rows(rows, types)
 
-      parameterize_query!(ctx, stmt, data, encode: false)
+      parameterize_query!(ctx, [stmt, ?\n, data])
 
-      assert %{rows: rows} =
+      assert %{rows: ^rows} =
                parameterize_query!(ctx, "select * from {table:Identifier}", %{"table" => table})
-
-      assert rows == [[1, "a"], [2, "b"]]
     end
 
     test "select", %{table: table} = ctx do
@@ -1283,12 +1281,7 @@ defmodule Ch.ConnectionTest do
                parameterize_query(ctx, "SELECT n FROM nullable")
 
       # weird thing about nullables is that, similar to bool, in binary format, any byte larger than 0 is `null`
-      parameterize_query(
-        ctx,
-        "insert into nullable format RowBinary",
-        <<1, 2, 3, 4, 5>>,
-        encode: false
-      )
+      parameterize_query(ctx, ["insert into nullable format RowBinary", ?\n, <<1, 2, 3, 4, 5>>])
 
       assert %{num_rows: 1, rows: [[count]]} =
                parameterize_query!(ctx, "select count(*) from nullable where n is null")

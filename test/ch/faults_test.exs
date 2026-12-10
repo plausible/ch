@@ -591,13 +591,12 @@ defmodule Ch.FaultsTest do
 
     test "does not replay a Collectable INSERT at EOF", ctx do
       chunks = [Ch.RowBinary.encode_row([42], ["UInt8"])]
-      options = Keyword.put(ctx.query_options, :encode, false)
 
       assert_lost_acknowledgement(ctx, fn ->
         DBConnection.run(ctx.conn, fn conn ->
           Enum.into(
             chunks,
-            Ch.stream(conn, "INSERT INTO #{ctx.table} FORMAT RowBinary", [], options)
+            Ch.stream(conn, "INSERT INTO #{ctx.table} FORMAT RowBinary\n", [], ctx.query_options)
           )
         end)
       end)
