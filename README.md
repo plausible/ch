@@ -161,16 +161,41 @@ rows = [[0], [1]]
 
 Pass Elixir maps as JSON column values. For `FORMAT RowBinary`, use `:json` in
 the `:types` list. For `RowBinaryWithNamesAndTypes`, ClickHouse checks the type
-name exactly. When writing the type name in your code, match the spelling and
-option order shown by `DESCRIBE TABLE`.
+name exactly. Run `DESCRIBE TABLE` to get the spelling and option order to use
+in your code.
+
+```sh
+clickhouse-client --multiquery <<'SQL'
+CREATE TABLE ch_json_demo (
+  payload JSON(
+    SKIP debug,
+    user.id UInt64,
+    max_dynamic_paths = 16,
+    request Tuple(method String, status UInt16)
+  )
+) ENGINE = Memory;
+
+DESCRIBE TABLE ch_json_demo FORMAT Vertical;
+SQL
+```
+
+Copy the `type` value from the output.
+
+```text
+name:               payload
+type:               JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)
+```
 
 ```elixir
 {:ok, pid} = Ch.start_link()
-type_name = "JSON(max_dynamic_paths=16, user_id UInt64)"
+type_name = "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
 
-Ch.query!(pid, "CREATE TABLE ch_json_demo (payload #{type_name}) ENGINE Memory")
-
-payload = %{"user_id" => 42, "action" => "signup"}
+payload = %{
+  "user" => %{"id" => 42},
+  "request" => %{"method" => "POST", "status" => 201},
+  "action" => "signup",
+  "debug" => true
+}
 
 %Ch.Result{num_rows: 1} =
   Ch.query!(pid, "INSERT INTO ch_json_demo FORMAT RowBinaryWithNamesAndTypes", [[payload]],
@@ -178,13 +203,15 @@ payload = %{"user_id" => 42, "action" => "signup"}
     types: [Ch.Types.decode(type_name)]
   )
 
-%Ch.Result{rows: [[^payload]]} = Ch.query!(pid, "SELECT payload FROM ch_json_demo")
+stored_payload = Map.delete(payload, "debug")
+%Ch.Result{rows: [[^stored_payload]]} = Ch.query!(pid, "SELECT payload FROM ch_json_demo")
 ```
 
 In an `ecto_ch` schema, use the same type name in the field declaration.
 
 ```elixir
-field :payload, Ch, type: "JSON(max_dynamic_paths=16, user_id UInt64)"
+field :payload, Ch,
+  type: "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
 ```
 
 #### Insert rows in custom [format](https://clickhouse.com/docs/en/interfaces/formats)
