@@ -25,8 +25,8 @@ defmodule Ch do
   * `:hostname` - server hostname, defaults to `"localhost"`
   * `:port` - HTTP port, defaults to `8123`
   * `:transport_opts` - options to be given to the transport being used. See `Mint.HTTP1.connect/4` for more info
-  * `:timeout` - Timeout in milliseconds for each HTTP receive during the startup
-    handshake and idle pings. Defaults to `15_000`.
+  * `:timeout` - Total time in milliseconds to wait for the HTTP response to the
+    startup handshake or an idle ping. Defaults to `15_000` per response.
   """
   @type start_option ::
           common_option

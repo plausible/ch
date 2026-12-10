@@ -8,6 +8,7 @@ defmodule Ch.FaultsTest do
   end
 
   @socket_opts [:binary, {:active, true}, {:packet, :raw}]
+  @receive_timeout 800
 
   setup do
     # this setup makes the test act as MITM for clickhouse and ch's http conn (mint)
@@ -65,10 +66,14 @@ defmodule Ch.FaultsTest do
   end
 
   describe "connect/1 handshake" do
-    test "reconnects after timeout", %{port: port, listen: listen, clickhouse: clickhouse} do
+    test "reconnects when the response exceeds the timeout across reads", %{
+      port: port,
+      listen: listen,
+      clickhouse: clickhouse
+    } do
       log =
         capture_async_log(fn ->
-          Ch.start_link(port: port, timeout: 100, backoff_min: 0)
+          Ch.start_link(port: port, timeout: @receive_timeout, backoff_min: 0)
 
           # connect
           {:ok, mint} = :gen_tcp.accept(listen)
@@ -77,7 +82,7 @@ defmodule Ch.FaultsTest do
           handshake = intercept_packets(mint)
           assert handshake =~ "select 1, version()"
           :ok = :gen_tcp.send(clickhouse, handshake)
-          :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
+          assert_times_out_across_reads(mint, intercept_packets(clickhouse))
 
           # reconnect
           {:ok, mint} = :gen_tcp.accept(listen)
@@ -193,10 +198,14 @@ defmodule Ch.FaultsTest do
   end
 
   describe "ping/1" do
-    test "reconnects after timeout", %{port: port, listen: listen, clickhouse: clickhouse} do
+    test "reconnects when the response exceeds the timeout across reads", %{
+      port: port,
+      listen: listen,
+      clickhouse: clickhouse
+    } do
       log =
         capture_async_log(fn ->
-          Ch.start_link(port: port, timeout: 100, idle_interval: 20)
+          Ch.start_link(port: port, timeout: @receive_timeout, idle_interval: 20)
 
           # connect
           {:ok, mint} = :gen_tcp.accept(listen)
@@ -207,7 +216,7 @@ defmodule Ch.FaultsTest do
 
           # failed ping
           :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
+          assert_times_out_across_reads(mint, intercept_packets(clickhouse))
 
           # reconnect
           {:ok, mint} = :gen_tcp.accept(listen)
@@ -363,8 +372,10 @@ defmodule Ch.FaultsTest do
 
     test "uses the checkout timeout for queries on a checked-out connection", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
-      conn = start_supervised!({Ch, port: port, timeout: 250})
+      timeout = 250
+      conn = start_supervised!({Ch, port: port, timeout: timeout})
       {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+      opts = [timeout: timeout] ++ query_options
 
       # handshake
       :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
@@ -374,7 +385,7 @@ defmodule Ch.FaultsTest do
         Task.async(fn ->
           DBConnection.run(
             conn,
-            fn conn -> Ch.query(conn, "select 1 + 1", [], query_options) end,
+            fn conn -> Ch.query(conn, "select 1 + 1", [], opts) end,
             timeout: 5_000
           )
         end)
@@ -382,7 +393,7 @@ defmodule Ch.FaultsTest do
       :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
       response = intercept_packets(clickhouse)
 
-      # Hold the query response past the pool's handshake and ping timeout.
+      # Hold the response past the timeout Ecto would pass to the query.
       refute_receive {:tcp_closed, ^mint}, 500
       :ok = :gen_tcp.send(mint, response)
 
@@ -745,6 +756,15 @@ defmodule Ch.FaultsTest do
 
     assert %Mint.TransportError{reason: :closed} = Task.await(task)
     assert Ch.query!(ctx.direct, "SELECT count(*) FROM #{ctx.table}").rows == [[1]]
+  end
+
+  defp assert_times_out_across_reads(socket, <<first, second, _rest::binary>>) do
+    :ok = :gen_tcp.send(socket, <<first>>)
+    refute_receive {:tcp_closed, ^socket}, 500
+    :ok = :gen_tcp.send(socket, <<second>>)
+
+    # The connection closes before another full receive timeout elapses.
+    assert_receive {:tcp_closed, ^socket}, 550
   end
 
   defp first_byte(binary) do

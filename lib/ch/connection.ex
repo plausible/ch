@@ -31,7 +31,7 @@ defmodule Ch.Connection do
       params = DBConnection.Query.encode(handshake, _params = [], _opts = [])
 
       with {:ok, conn} <- ensure_connected(conn),
-           {:ok, conn, responses} <- request_query(conn, params, [], startup_timeout(conn)) do
+           {:ok, conn, responses} <- request_query(conn, params, [], receive_timeout(conn)) do
         case DBConnection.Query.decode(handshake, responses, _opts = []) do
           %Result{rows: [[1, version]]} ->
             conn =
@@ -79,7 +79,7 @@ defmodule Ch.Connection do
   def ping(conn) do
     headers = [{"user-agent", @user_agent}]
 
-    case request(conn, "GET", "/ping", headers, _body = "", startup_timeout(conn)) do
+    case request(conn, "GET", "/ping", headers, _body = "", receive_timeout(conn)) do
       {:ok, conn, _response} -> {:ok, conn}
       {:error, error, conn} -> {:disconnect, error, conn}
       {:disconnect, _error, _conn} = disconnect -> disconnect
@@ -424,7 +424,13 @@ defmodule Ch.Connection do
           | {:error, Error.t(), conn}
           | {:disconnect, Mint.Types.error(), conn}
   defp receive_full_response(conn, timeout) do
-    with {:ok, conn, responses} <- recv_all(conn, timeout, []) do
+    deadline =
+      case timeout do
+        :infinity -> :infinity
+        timeout -> System.monotonic_time(:millisecond) + timeout
+      end
+
+    with {:ok, conn, responses} <- recv_all(conn, deadline, []) do
       case responses do
         [200, headers | _rest] ->
           conn = ensure_same_server(conn, headers)
@@ -436,42 +442,45 @@ defmodule Ch.Connection do
     end
   end
 
-  @spec recv_all(conn, timeout(), [Mint.Types.response()]) ::
+  @spec recv_all(conn, integer() | :infinity, [Mint.Types.response()]) ::
           {:ok, conn, [response]} | {:disconnect, Mint.Types.error(), conn}
-  defp recv_all(conn, timeout, responses) do
-    recv_all(conn, timeout, responses, nil, [], [])
+  defp recv_all(conn, deadline, responses) do
+    recv_all(conn, deadline, responses, nil, [], [])
   end
 
-  defp recv_all(conn, timeout, [{:status, _ref, status} | rest], _status, _headers, _data) do
-    recv_all(conn, timeout, rest, status, [], [])
+  defp recv_all(conn, deadline, [{:status, _ref, status} | rest], _status, _headers, _data) do
+    recv_all(conn, deadline, rest, status, [], [])
   end
 
-  defp recv_all(conn, timeout, [{:headers, _ref, headers} | rest], status, acc_headers, data) do
-    recv_all(conn, timeout, rest, status, acc_headers ++ headers, data)
+  defp recv_all(conn, deadline, [{:headers, _ref, headers} | rest], status, acc_headers, data) do
+    recv_all(conn, deadline, rest, status, acc_headers ++ headers, data)
   end
 
-  defp recv_all(conn, timeout, [{:data, _ref, chunk} | rest], status, headers, data) do
-    recv_all(conn, timeout, rest, status, headers, [chunk | data])
+  defp recv_all(conn, deadline, [{:data, _ref, chunk} | rest], status, headers, data) do
+    recv_all(conn, deadline, rest, status, headers, [chunk | data])
   end
 
-  defp recv_all(conn, _timeout, [{:done, _ref}], status, headers, data) do
+  defp recv_all(conn, _deadline, [{:done, _ref}], status, headers, data) do
     {:ok, conn, [status, headers | :lists.reverse(data)]}
   end
 
-  defp recv_all(conn, timeout, [], status, headers, data) do
-    case HTTP.recv(conn, 0, timeout) do
+  defp recv_all(conn, deadline, [], status, headers, data) do
+    case HTTP.recv(conn, 0, remaining_timeout(deadline)) do
       {:ok, conn, responses} ->
-        recv_all(conn, timeout, responses, status, headers, data)
+        recv_all(conn, deadline, responses, status, headers, data)
 
       {:error, conn, reason, _responses} ->
         {:disconnect, reason, conn}
     end
   end
 
+  defp remaining_timeout(:infinity), do: :infinity
+  defp remaining_timeout(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
+
   defp maybe_put_private(conn, _k, nil), do: conn
   defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)
 
-  defp startup_timeout(conn), do: HTTP.get_private(conn, :timeout)
+  defp receive_timeout(conn), do: HTTP.get_private(conn, :timeout)
 
   defp settings(conn, opts) do
     default_settings = HTTP.get_private(conn, :settings, [])
