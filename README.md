@@ -164,27 +164,30 @@ the `:types` list. For `RowBinaryWithNamesAndTypes`, ClickHouse checks the type
 name exactly. Run `DESCRIBE TABLE` to get the spelling and option order to use
 in your code.
 
-```sh
-clickhouse-client --multiquery <<'SQL'
-CREATE TABLE ch_json_demo (
-  payload JSON(
-    SKIP debug,
-    user.id UInt64,
-    max_dynamic_paths = 16,
-    request Tuple(method String, status UInt16)
-  )
-) ENGINE = Memory;
+```text
+$ clickhouse-client --multiline
 
-DESCRIBE TABLE ch_json_demo FORMAT Vertical;
-SQL
+:) CREATE TABLE ch_json_demo (
+     payload JSON(
+       SKIP debug,
+       user.id UInt64,
+       max_dynamic_paths = 16,
+       request Tuple(method String, status UInt16)
+     )
+   ) ENGINE = Memory;
+
+Ok.
+
+:) DESCRIBE TABLE ch_json_demo FORMAT Vertical;
+
+Row 1:
+──────
+name:               payload
+type:               JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)
+...
 ```
 
 Copy the `type` value from the output and decode it once for reuse across inserts.
-
-```text
-name:               payload
-type:               JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)
-```
 
 ```elixir
 {:ok, pid} = Ch.start_link()
