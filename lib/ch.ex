@@ -95,7 +95,7 @@ defmodule Ch do
   @doc since: "0.1.0"
   @spec query(DBConnection.conn(), iodata, params, [query_option]) ::
           {:ok, Result.t()} | {:error, Exception.t()}
-        when params: map | [term] | [row :: [term]] | iodata | Enumerable.t()
+        when params: map | [term] | [row :: [term]] | iodata
   def query(conn, statement, params \\ [], opts \\ []) do
     query = Query.build(statement, opts)
 
@@ -110,7 +110,7 @@ defmodule Ch do
   """
   @doc since: "0.1.0"
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()
-        when params: map | [term] | [row :: [term]] | iodata | Enumerable.t()
+        when params: map | [term] | [row :: [term]] | iodata
   def query!(conn, statement, params \\ [], opts \\ []) do
     query = Query.build(statement, opts)
     DBConnection.execute!(conn, query, params, opts)

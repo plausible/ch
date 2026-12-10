@@ -519,70 +519,6 @@ defmodule Ch.FaultsTest do
       assert log =~ "disconnected: ** (Mint.HTTPError) the connection is closed"
     end
 
-    # TODO non-chunked request
-
-    test "reconnects after closed before streaming request", ctx do
-      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
-
-      test = self()
-      rows = [[1, 2], [3, 4]]
-
-      stream =
-        Stream.map(rows, fn row ->
-          send(test, {:encoded, row})
-          Ch.RowBinary.encode_row(row, [:u8, :u8])
-        end)
-
-      log =
-        capture_async_log(fn ->
-          {:ok, conn} =
-            Ch.start_link(database: Ch.Test.database(), port: port, idle_interval: 60_000)
-
-          # connect
-          {:ok, stale} = :gen_tcp.accept(listen, 5_000)
-
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(stale))
-          :ok = :gen_tcp.send(stale, intercept_packets(clickhouse))
-
-          # disconnect before insert
-          :ok = DBConnection.run(conn, fn _conn -> :ok end)
-          :ok = :gen_tcp.shutdown(stale, :write)
-          # Give the loopback FIN time to arrive while keeping the read side open.
-          Process.sleep(50)
-
-          insert =
-            Task.async(fn ->
-              Ch.query(
-                conn,
-                "insert into unknown_table(a,b) format RowBinary",
-                stream,
-                Keyword.merge(query_options, encode: false)
-              )
-            end)
-
-          # reconnect
-          {:ok, mint} = :gen_tcp.accept(listen, 5_000)
-
-          # handshake
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          # The stale socket was detected before sending, so the insert can be attempted safely.
-          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-          assert {:error, %Ch.Error{code: 60, message: message}} = Task.await(insert)
-          assert message =~ ~r/UNKNOWN_TABLE/
-          assert_receive {:encoded, [1, 2]}
-          assert_receive {:encoded, [3, 4]}
-          refute_received {:encoded, _row}
-          refute_received {:tcp, ^stale, _bytes}
-        end)
-
-      assert log =~ "disconnected: ** (Mint.TransportError) socket closed"
-    end
-
     test "warns on different server name", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
       test = self()
@@ -650,15 +586,6 @@ defmodule Ch.FaultsTest do
     test "does not replay an ordinary INSERT", ctx do
       assert_lost_acknowledgement(ctx, fn ->
         Ch.query!(ctx.conn, "INSERT INTO #{ctx.table} VALUES (42)", [], ctx.query_options)
-      end)
-    end
-
-    test "does not replay an Enumerable RowBinary INSERT", ctx do
-      data = Stream.map([[42]], &Ch.RowBinary.encode_row(&1, ["UInt8"]))
-      options = Keyword.put(ctx.query_options, :encode, false)
-
-      assert_lost_acknowledgement(ctx, fn ->
-        Ch.query!(ctx.conn, "INSERT INTO #{ctx.table} FORMAT RowBinary", data, options)
       end)
     end
 

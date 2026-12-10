@@ -182,10 +182,16 @@ encoded = Stream.map(chunked, fn chunk -> Ch.RowBinary.encode_rows(chunk, _types
 ten_encoded_chunks = Stream.take(encoded, 10)
 
 %Ch.Result{num_rows: 1000} =
-  Ch.query(pid, "INSERT INTO ch_demo(id) FORMAT RowBinary", ten_encoded_chunks, encode: false)
+  DBConnection.run(pid, fn conn ->
+    Enum.into(
+      ten_encoded_chunks,
+      Ch.stream(conn, "INSERT INTO ch_demo(id) FORMAT RowBinary", [], encode: false)
+    )
+  end)
 ```
 
-This query makes a [`transfer-encoding: chunked`](https://en.wikipedia.org/wiki/Chunked_transfer_encoding) HTTP request while unfolding the stream resulting in lower memory usage.
+The stream sends each encoded chunk as it is produced, using an HTTP request with
+`Transfer-Encoding: chunked`.
 
 #### Query with custom [settings](https://clickhouse.com/docs/en/operations/settings/settings)
 

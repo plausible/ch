@@ -4,6 +4,7 @@
 
 - Add `Ch.Error.query_id/1` to read the ClickHouse query ID from an error response. https://github.com/plausible/ch/pull/488
 - Use DBConnection's checkout deadline for query and stream I/O. https://github.com/plausible/ch/pull/485
+- Use `Ch.stream/4` with `Enum.into/2` for streamed inserts. Passing a lazy enumerable directly to `Ch.query/4` or `Ch.query!/4` for an insert with `encode: false` now raises `ArgumentError`.
 
 ## 0.9.4 (2026-12-02)
 
