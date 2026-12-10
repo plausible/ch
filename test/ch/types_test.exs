@@ -107,26 +107,20 @@ defmodule Ch.TypesTest do
     test "json" do
       assert decode("JSON") == :json
       assert decode(" JSON ") == :json
+      assert decode("JSON( )") == :json
 
-      assert decode("JSON(max_dynamic_types=10)") == :json
+      options =
+        ~S|max_dynamic_paths=8, `a\x62c` Geometry, b Tuple(x UInt8, y String), SKIP REGEXP 'tmp_[,()]'|
 
-      assert decode(" JSON ( max_dynamic_paths = 1024, max_dynamic_types = 32 ) ") == :json
+      type = "JSON(#{options})"
 
-      assert decode("""
-             JSON(
-               max_dynamic_paths = 1024,
-               max_dynamic_types = 32,
-               "payload)" Map(String, Tuple(UInt8, String)),
-               SKIP ignored.path,
-               SKIP REGEXP 'tmp_[,()]'
-             )
-             """) == :json
-
-      assert decode("Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))") ==
-               {:array, :json}
+      assert decode(type) == {:json, options}
+      assert decode(" JSON ( #{options} ) ") == {:json, " #{options} "}
+      assert decode("Array(#{type})") == {:array, {:json, options}}
+      assert IO.iodata_to_binary(encode(decode("Array(#{type})"))) == "Array(#{type})"
 
       assert decode("Tuple(payload JSON(SKIP `ignored)`), id UInt8)") ==
-               {:tuple, [:json, :u8]}
+               {:tuple, [{:json, "SKIP `ignored)`"}, :u8]}
     end
 
     test "datetime" do

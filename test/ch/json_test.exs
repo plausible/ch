@@ -12,6 +12,44 @@ defmodule Ch.JSONTest do
     {:ok, conn: start_supervised!({Ch, database: Ch.Test.database()})}
   end
 
+  test "preserves the JSON type in insert headers", %{conn: conn, query_options: query_options} do
+    Ch.query!(
+      conn,
+      "CREATE TABLE json_test (j Array(JSON(`from` Tuple(x UInt8, y String), SKIP tmp))) ENGINE Memory",
+      [],
+      query_options
+    )
+
+    assert %{rows: [["j", type | _]]} =
+             Ch.query!(conn, "DESCRIBE TABLE json_test", [], query_options)
+
+    {:parameterized, {Ch, parameter}} = ecto_type = Ecto.ParameterizedType.init(Ch, type: type)
+    payload = [%{"from" => %{"x" => 42, "y" => "hello"}}]
+    assert Ecto.Type.cast(ecto_type, payload) == {:ok, payload}
+
+    sql = "INSERT INTO json_test FORMAT RowBinaryWithNamesAndTypes"
+
+    Ch.query!(
+      conn,
+      sql,
+      [[payload]],
+      Keyword.merge(query_options, names: ["j"], types: [parameter])
+    )
+
+    types = Ch.RowBinary.encoding_types([parameter])
+    header = Ch.RowBinary.encode_names_and_types(["j"], types)
+    rows = Ch.RowBinary._encode_rows([[payload]], types)
+
+    DBConnection.run(conn, fn conn ->
+      Enum.into([header, rows], Ch.stream(conn, [sql, ?\n], [], query_options))
+    end)
+
+    assert Ch.query!(conn, "SELECT j FROM json_test", [], query_options).rows == [
+             [payload],
+             [payload]
+           ]
+  end
+
   test "simple json", %{conn: conn, query_options: query_options} do
     select = fn literal ->
       [[value]] = Ch.query!(conn, "select '#{literal}'::json", [], query_options).rows

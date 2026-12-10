@@ -157,6 +157,63 @@ rows = [[0], [1]]
 %Ch.Result{num_rows: 2} = Ch.query!(pid, sql, rows, opts)
 ```
 
+#### Read and insert JSON columns
+
+Pass Elixir maps as JSON column values. For `FORMAT RowBinary`, use `:json` in
+the `:types` list. For `RowBinaryWithNamesAndTypes`, ClickHouse checks the type
+name exactly. Run `DESCRIBE TABLE` to get the spelling and option order to use
+in your code.
+
+```console
+$ clickhouse-client
+
+:) CREATE TABLE ch_json_demo (payload JSON(SKIP debug, user.id UInt64, max_dynamic_paths = 16, request Tuple(method String, status UInt16))) ENGINE = Memory;
+
+Ok.
+
+:) DESCRIBE TABLE ch_json_demo FORMAT Vertical;
+
+Row 1:
+──────
+name:               payload
+type:               JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)
+...
+```
+
+Copy the `type` value from the output and decode it once for reuse across inserts.
+
+```elixir
+{:ok, pid} = Ch.start_link()
+
+payload_type =
+  Ch.Types.decode(
+    "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
+  )
+
+payload = %{
+  "user" => %{"id" => 42},
+  "request" => %{"method" => "POST", "status" => 201},
+  "action" => "signup",
+  "debug" => true
+}
+
+%Ch.Result{num_rows: 1} =
+  Ch.query!(pid, "INSERT INTO ch_json_demo FORMAT RowBinaryWithNamesAndTypes", [[payload]],
+    names: ["payload"],
+    types: [payload_type]
+  )
+
+stored_payload = Map.delete(payload, "debug")
+%Ch.Result{rows: [[^stored_payload]]} = Ch.query!(pid, "SELECT payload FROM ch_json_demo")
+```
+
+In an `ecto_ch` schema, use the same type name in the field declaration.
+
+```elixir
+field :payload, Ch,
+  type: "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
+```
+
 #### Insert rows in custom [format](https://clickhouse.com/docs/en/interfaces/formats)
 
 ```elixir
