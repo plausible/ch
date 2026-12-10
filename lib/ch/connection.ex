@@ -374,7 +374,7 @@ defmodule Ch.Connection do
     request(conn, "POST", path, headers, body, timeout)
   end
 
-  @spec request(conn, binary, binary, Mint.Types.headers(), iodata, timeout()) ::
+  @spec request(conn, binary, binary, Mint.Types.headers(), iodata, timeout) ::
           {:ok, conn, [response]}
           | {:error, Error.t(), conn}
           | {:disconnect, Mint.Types.error(), conn}
