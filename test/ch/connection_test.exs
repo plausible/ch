@@ -370,37 +370,13 @@ defmodule Ch.ConnectionTest do
       stmt = "insert into #{table}(a, b) format RowBinary"
 
       types = ["UInt8", "String"]
-      rows = [[1, "a"], [2, "b"]]
+      rows = [[1, "a"], [2, "RowBinary"]]
       data = RowBinary.encode_rows(rows, types)
 
-      parameterize_query!(ctx, stmt, data, encode: false)
+      parameterize_query!(ctx, [stmt, ?\n, data])
 
-      assert %{rows: rows} =
+      assert %{rows: ^rows} =
                parameterize_query!(ctx, "select * from {table:Identifier}", %{"table" => table})
-
-      assert rows == [[1, "a"], [2, "b"]]
-    end
-
-    test "chunked", %{table: table} = ctx do
-      types = ["UInt8", "String"]
-      rows = [[1, "a"], [2, "b"], [3, "c"]]
-
-      stream =
-        rows
-        |> Stream.chunk_every(2)
-        |> Stream.map(fn chunk -> RowBinary.encode_rows(chunk, types) end)
-
-      parameterize_query(
-        ctx,
-        "insert into #{table}(a, b) format RowBinary",
-        stream,
-        encode: false
-      )
-
-      assert {:ok, %{rows: rows}} =
-               parameterize_query(ctx, "select * from {table:Identifier}", %{"table" => table})
-
-      assert rows == [[1, "a"], [2, "b"], [3, "c"]]
     end
 
     test "select", %{table: table} = ctx do
@@ -1305,12 +1281,7 @@ defmodule Ch.ConnectionTest do
                parameterize_query(ctx, "SELECT n FROM nullable")
 
       # weird thing about nullables is that, similar to bool, in binary format, any byte larger than 0 is `null`
-      parameterize_query(
-        ctx,
-        "insert into nullable format RowBinary",
-        <<1, 2, 3, 4, 5>>,
-        encode: false
-      )
+      parameterize_query(ctx, ["insert into nullable format RowBinary", ?\n, <<1, 2, 3, 4, 5>>])
 
       assert %{num_rows: 1, rows: [[count]]} =
                parameterize_query!(ctx, "select count(*) from nullable where n is null")
@@ -1612,15 +1583,6 @@ defmodule Ch.ConnectionTest do
   end
 
   describe "options" do
-    # this test is flaky, sometimes it raises due to ownership timeout
-    @tag capture_log: true, skip: true
-    test "can provide custom timeout", ctx do
-      assert {:error, %Mint.TransportError{reason: :timeout} = error} =
-               parameterize_query(ctx, "select sleep(1)", _params = [], timeout: 100)
-
-      assert Exception.message(error) == "timeout"
-    end
-
     test "errors on invalid creds", ctx do
       assert {:error, %Ch.Error{code: 516} = error} =
                parameterize_query(ctx, "select 1 + 1", _params = [],

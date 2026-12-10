@@ -138,9 +138,7 @@ defmodule Ch.RowBinaryArrayTest do
 
     rowbinary = RowBinary.encode_rows(rows, types)
 
-    Ch.query!(pool, "INSERT INTO row_binary_array_scalars FORMAT RowBinary", rowbinary,
-      encode: false
-    )
+    Ch.query!(pool, ["INSERT INTO row_binary_array_scalars FORMAT RowBinary", ?\n, rowbinary])
 
     assert Ch.query!(pool, "SELECT * FROM row_binary_array_scalars").rows == [
              [
@@ -207,9 +205,7 @@ defmodule Ch.RowBinaryArrayTest do
 
     rowbinary = RowBinary.encode_rows([row], types)
 
-    Ch.query!(pool, "INSERT INTO row_binary_array_structured FORMAT RowBinary", rowbinary,
-      encode: false
-    )
+    Ch.query!(pool, ["INSERT INTO row_binary_array_structured FORMAT RowBinary", ?\n, rowbinary])
 
     assert Ch.query!(pool, "SELECT * FROM row_binary_array_structured").rows == [row]
   end

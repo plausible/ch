@@ -371,6 +371,10 @@ defmodule Ch.Types do
   @doc """
   Decodes a ClickHouse type into an intermediary Elixir term.
 
+  For `JSON` with options, the option text is preserved for re-encoding.
+  Use the type name reported by ClickHouse (for example, from `DESCRIBE TABLE`)
+  when it will be used in a `RowBinaryWithNamesAndTypes` insert header.
+
       iex> decode("String")
       :string
 
@@ -406,6 +410,12 @@ defmodule Ch.Types do
   end
 
   defguardp is_whitespace(char) when char in [?\s, ?\t, ?\n, ?\r]
+
+  defp decode([:json_options | stack], <<input::bytes>>, acc) do
+    rest = skip_json_options(input, 0, nil)
+    options = binary_part(input, 0, byte_size(input) - byte_size(rest))
+    decode(stack, rest, [options | acc])
+  end
 
   defp decode(stack, <<whitespace, rest::bytes>>, acc) when is_whitespace(whitespace) do
     decode(stack, rest, acc)
@@ -462,11 +472,6 @@ defmodule Ch.Types do
 
   defp decode([:identifier | stack], <<rest::bytes>>, acc) do
     decode_identifier(rest, 0, rest, stack, acc)
-  end
-
-  defp decode([:json_options | stack], <<rest::bytes>>, acc) do
-    # Options can contain nested types and quoted regexes, so find the matching closing parenthesis.
-    decode_json_options(rest, 0, nil, stack, acc)
   end
 
   for {encoded, decoded, [_ | _] = args} <- types do
@@ -532,7 +537,10 @@ defmodule Ch.Types do
   defp build_type(:time64 = t, [precision]), do: {t, precision}
   defp build_type(:variant = v, ts), do: {v, build_variant(ts)}
   defp build_type(:dynamic, _max_types), do: :dynamic
-  defp build_type(:json, _options), do: :json
+
+  defp build_type(:json, [options]) do
+    if String.trim(options) == "", do: :json, else: {:json, :binary.copy(options)}
+  end
 
   defp build_enum_mapping(mapping) do
     mapping |> :lists.reverse() |> Enum.chunk_every(2) |> Enum.map(fn [k, v] -> {k, v} end)
@@ -603,44 +611,42 @@ defmodule Ch.Types do
   end
 
   # The JSON type's closing parenthesis ends the options list.
-  defp decode_json_options(<<?), rest::bytes>>, 0, nil, stack, acc) do
-    decode(stack, <<?), rest::bytes>>, acc)
-  end
+  defp skip_json_options(<<?), _::bytes>> = rest, 0, nil), do: rest
 
   # Opening parentheses belong to nested type hints, such as Tuple(...).
-  defp decode_json_options(<<?(, rest::bytes>>, depth, nil, stack, acc) do
-    decode_json_options(rest, depth + 1, nil, stack, acc)
+  defp skip_json_options(<<?(, rest::bytes>>, depth, nil) do
+    skip_json_options(rest, depth + 1, nil)
   end
 
   # A closing parenthesis inside the options list finishes one nested type hint.
-  defp decode_json_options(<<?), rest::bytes>>, depth, nil, stack, acc) do
-    decode_json_options(rest, depth - 1, nil, stack, acc)
+  defp skip_json_options(<<?), rest::bytes>>, depth, nil) do
+    skip_json_options(rest, depth - 1, nil)
   end
 
   # ClickHouse strings use single quotes; quoted identifiers use double quotes or backticks.
-  defp decode_json_options(<<quote, rest::bytes>>, depth, nil, stack, acc)
+  defp skip_json_options(<<quote, rest::bytes>>, depth, nil)
        when quote in [?', ?", ?`] do
-    decode_json_options(rest, depth, quote, stack, acc)
+    skip_json_options(rest, depth, quote)
   end
 
   # A backslash protects the following character from ending a quoted value.
-  defp decode_json_options(<<?\\, _escaped::utf8, rest::bytes>>, depth, quote, stack, acc)
+  defp skip_json_options(<<?\\, _escaped::utf8, rest::bytes>>, depth, quote)
        when not is_nil(quote) do
-    decode_json_options(rest, depth, quote, stack, acc)
+    skip_json_options(rest, depth, quote)
   end
 
   # The matching quote ends a string literal or quoted identifier.
-  defp decode_json_options(<<quote, rest::bytes>>, depth, quote, stack, acc) do
-    decode_json_options(rest, depth, nil, stack, acc)
+  defp skip_json_options(<<quote, rest::bytes>>, depth, quote) do
+    skip_json_options(rest, depth, nil)
   end
 
   # Other characters do not affect parenthesis or quote tracking.
-  defp decode_json_options(<<_char::utf8, rest::bytes>>, depth, quote, stack, acc) do
-    decode_json_options(rest, depth, quote, stack, acc)
+  defp skip_json_options(<<_char::utf8, rest::bytes>>, depth, quote) do
+    skip_json_options(rest, depth, quote)
   end
 
   # Reaching EOF before the JSON type closes is invalid.
-  defp decode_json_options(<<>>, _depth, _quote, _stack, _acc) do
+  defp skip_json_options(<<>>, _depth, _quote) do
     raise ArgumentError, "unexpected end of type while decoding"
   end
 
@@ -663,6 +669,7 @@ defmodule Ch.Types do
 
   def encode(:datetime), do: "DateTime"
   def encode(:json), do: "JSON"
+  def encode({:json, options}) when is_binary(options), do: ["JSON(", options, ?)]
   def encode({:time64, p}), do: ["Time64(", Integer.to_string(p), ?)]
   def encode({:nullable, type}), do: ["Nullable(", encode(type), ?)]
   def encode({:fixed_string, n}), do: ["FixedString(", Integer.to_string(n), ?)]

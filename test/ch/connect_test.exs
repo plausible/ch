@@ -2,101 +2,50 @@ defmodule Ch.ConnectTest do
   use ExUnit.Case
   import ExUnit.CaptureLog
 
-  test "invalid ports fail before pool startup" do
-    for port <- ["8123", 8123.0, -1, 0, 65_536] do
-      assert_raise ArgumentError, ~r/:port/, fn -> Ch.start_link(port: port) end
-      assert_raise ArgumentError, ~r/:port/, fn -> Ch.child_spec(port: port) end
+  test "malformed Ch options fail before pool startup" do
+    opts = [
+      port: "8123",
+      port: 8123.0,
+      port: -1,
+      port: 0,
+      port: 65_536,
+      port: nil,
+      timeout: "15000",
+      hostname: :localhost,
+      scheme: "ftp",
+      settings: 1
+    ]
+
+    for {key, value} <- opts do
+      assert_raise ArgumentError, ~r/#{key}/, fn -> Ch.start_link([{key, value}]) end
+      assert_raise ArgumentError, ~r/#{key}/, fn -> Ch.child_spec([{key, value}]) end
     end
   end
 
   test "unknown keys fail before pool startup" do
-    assert_raise ArgumentError, ~r/:hostame/, fn -> Ch.start_link(hostame: "localhost") end
-    assert_raise ArgumentError, ~r/:hostame/, fn -> Ch.child_spec(hostame: "localhost") end
-  end
-
-  test "option checking accepts DBConnection options and uses the first value for each key" do
-    conn =
-      start_supervised!(
-        {Ch, pool_size: 1, max_lifetime: 60_000..120_000, port: nil, port: "8123"}
-      )
-
-    assert %{rows: [[1]]} = Ch.query!(conn, "select 1")
-  end
-
-  test "checks Ecto Repo startup options" do
-    opts = [
-      repo: Example.Repo,
-      otp_app: :ch,
-      telemetry_prefix: [:example, :repo],
-      label: Example.Repo,
-      adapter: Ecto.Adapters.ClickHouse,
-      log: false,
-      stacktrace: true,
-      migration_source: "example_migrations"
-    ]
-
-    conn = start_supervised!({Ch, opts})
-    assert %{rows: [[1]]} = Ch.query!(conn, "select 1")
-
-    assert_raise ArgumentError, ~r/:hostame/, fn ->
-      Ch.child_spec(Keyword.put(opts, :hostame, "localhost"))
+    for {key, value} <- [hostame: "localhost", url: "http://localhost:8123", repo: Example.Repo] do
+      assert_raise ArgumentError, ~r/#{key}/, fn -> Ch.start_link([{key, value}]) end
+      assert_raise ArgumentError, ~r/#{key}/, fn -> Ch.child_spec([{key, value}]) end
     end
   end
 
-  test "configure can normalize the port" do
-    conn =
-      start_supervised!(
-        {Ch,
-         port: "8123",
-         configure: fn opts -> Keyword.update!(opts, :port, &String.to_integer/1) end}
-      )
+  test "option checking accepts DBConnection options" do
+    conn = start_supervised!({Ch, pool_size: 1, max_lifetime: 60_000..120_000})
 
     assert %{rows: [[1]]} = Ch.query!(conn, "select 1")
   end
 
-  test "accepts an endpoint URL with explicit connection option overrides" do
-    conn =
-      start_supervised!(
-        {Ch,
-         url: "https://does-not-exist.invalid:1/",
-         scheme: "http",
-         hostname: "127.0.0.1",
-         port: 8123}
-      )
+  test "configure can consume custom startup options" do
+    database = Ch.Test.database()
 
-    assert %{rows: [[1]]} = Ch.query!(conn, "select 1")
-  end
-
-  test "configure can supply a connection URL" do
-    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
-    {:ok, port} = :inet.port(listener)
-
-    start_supervised!({Ch, configure: &Keyword.put(&1, :url, "http://127.0.0.1:#{port}")})
-
-    assert {:ok, _socket} = :gen_tcp.accept(listener, 1_000)
-  end
-
-  test "invalid endpoint URLs fail before pool startup" do
-    for url <- [
-          "http://",
-          "http://localhost:wrong",
-          "http://localhost:65536",
-          "tcp://localhost:8123",
-          "http://localhost/default",
-          "http://localhost?setting=1",
-          "http://localhost#fragment"
-        ] do
-      assert_raise ArgumentError, ~r/:url/, fn -> Ch.child_spec(url: url) end
+    configure = fn opts ->
+      {database, opts} = Keyword.pop!(opts, :custom_database)
+      Keyword.put(opts, :database, database)
     end
 
-    for url <- [
-          "http://user:some-password@localhost:8123",
-          <<"http://user:some-password@localhost/", 255>>
-        ] do
-      error = assert_raise ArgumentError, ~r/:url/, fn -> Ch.start_link(url: url) end
+    conn = start_supervised!({Ch, custom_database: database, configure: configure})
 
-      refute Exception.message(error) =~ "some-password"
-    end
+    assert %{rows: [[^database]]} = Ch.query!(conn, "SELECT currentDatabase()")
   end
 
   @tag :slow

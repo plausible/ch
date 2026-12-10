@@ -73,14 +73,40 @@ defmodule Ch.StreamTest do
         |> Enum.into(
           Ch.stream(
             conn,
-            "insert into collect_stream(i) format RowBinary",
+            "insert into collect_stream(i) format RowBinary\n",
             _params = [],
-            Keyword.merge(query_options, encode: false)
+            query_options
           )
         )
       end)
 
       assert Ch.query!(conn, "select count(*) from collect_stream").rows == [[1_000_000]]
+    end
+
+    @tag capture_log: true
+    test "aborts an insert when the chunk producer raises", %{
+      conn: conn,
+      query_options: query_options
+    } do
+      Ch.query!(conn, "create table collect_aborted_stream(i UInt64) engine Memory")
+      on_exit(fn -> Ch.Test.query("DROP TABLE collect_aborted_stream") end)
+
+      chunks =
+        Stream.concat(
+          [RowBinary.encode_row([42], ["UInt64"])],
+          Stream.repeatedly(fn -> raise "chunk producer failed" end)
+        )
+
+      statement = "insert into collect_aborted_stream(i) format RowBinary\n"
+
+      assert_raise RuntimeError, "chunk producer failed", fn ->
+        DBConnection.run(conn, fn conn ->
+          Enum.into(chunks, Ch.stream(conn, statement, [], query_options))
+        end)
+      end
+
+      assert %Result{rows: [[0]]} =
+               Ch.query!(conn, "select count(*) from collect_aborted_stream")
     end
   end
 end

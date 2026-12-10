@@ -19,6 +19,17 @@ defmodule Ch.Error do
           headers: Mint.Types.headers() | nil
         }
 
+  @doc """
+  Returns the query ID sent in the ClickHouse response, or `nil` if absent.
+  """
+  @spec query_id(t) :: String.t() | nil
+  def query_id(%__MODULE__{headers: headers}) do
+    case List.keyfind(headers || [], "x-clickhouse-query-id", 0) do
+      {_, query_id} -> query_id
+      nil -> nil
+    end
+  end
+
   @doc false
   @spec new(Mint.Types.status(), Mint.Types.headers(), iodata) :: t
   def new(status, headers, data) do
