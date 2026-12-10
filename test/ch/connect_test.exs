@@ -23,7 +23,7 @@ defmodule Ch.ConnectTest do
   end
 
   test "unknown keys fail before pool startup" do
-    for {key, value} <- [hostame: "localhost", url: "http://localhost:8123", repo: Example.Repo] do
+    for {key, value} <- [unknown_option: true, url: "http://localhost:8123", repo: Example.Repo] do
       assert_raise ArgumentError, ~r/#{key}/, fn -> Ch.start_link([{key, value}]) end
       assert_raise ArgumentError, ~r/#{key}/, fn -> Ch.child_spec([{key, value}]) end
     end
