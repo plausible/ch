@@ -137,9 +137,7 @@ defimpl DBConnection.Query, for: Ch.Query do
         data = RowBinary.encode_rows(params, types)
         {_query_params = [], headers(opts), [statement, ?\n, header | data]}
 
-      (Keyword.has_key?(opts, :types) or match?([row | _] when is_list(row), params)) and
-          format_row_binary?(statement) ->
-        types = Keyword.fetch!(opts, :types)
+      types = Keyword.get(opts, :types) ->
         data = RowBinary.encode_rows(params, types)
         {_query_params = [], headers(opts), [statement, ?\n | data]}
 
@@ -223,16 +221,6 @@ defimpl DBConnection.Query, for: Ch.Query do
       [] -> part
       _ -> [multipart | part]
     end
-  end
-
-  defp format_row_binary?(statement) when is_binary(statement) do
-    statement |> String.trim_trailing() |> String.ends_with?("RowBinary")
-  end
-
-  defp format_row_binary?(statement) when is_list(statement) do
-    statement
-    |> IO.iodata_to_binary()
-    |> format_row_binary?()
   end
 
   # stream: select result
