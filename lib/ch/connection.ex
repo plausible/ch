@@ -315,6 +315,23 @@ defmodule Ch.Connection do
     end
   end
 
+  defp execute(%Query{}, {:stream, ref, :abort}, _opts, conn) do
+    # An empty chunk checks that this connection owns the request without finishing it.
+    case HTTP.stream_request_body(conn, ref, "") do
+      {:ok, conn} ->
+        error =
+          DBConnection.ConnectionError.exception(
+            message: "streamed insert was aborted",
+            severity: :debug
+          )
+
+        {:disconnect, error, conn}
+
+      {:error, conn, reason} ->
+        {:error, reason, conn}
+    end
+  end
+
   defp execute(%Query{} = query, {:stream, ref, body}, _opts, conn) do
     case HTTP.stream_request_body(conn, ref, body) do
       {:ok, conn} ->

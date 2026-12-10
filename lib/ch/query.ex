@@ -120,9 +120,9 @@ defimpl DBConnection.Query, for: Ch.Query do
     {:stream, encode(query, params, opts)}
   end
 
-  # stream: insert data chunk
-  @spec encode(Query.t(), {:stream, Mint.Types.request_ref(), iodata | :eof}, [Ch.query_option()]) ::
-          {:stream, Mint.Types.request_ref(), iodata | :eof}
+  # stream: insert data chunk or stop
+  @spec encode(Query.t(), {:stream, ref, data}, [Ch.query_option()]) :: {:stream, ref, data}
+        when ref: Mint.Types.request_ref(), data: iodata | :eof | :abort
   def encode(_query, {:stream, ref, data}, _opts) do
     {:stream, ref, data}
   end
