@@ -226,7 +226,7 @@ defimpl DBConnection.Query, for: Ch.Query do
   end
 
   defp format_row_binary?(statement) when is_binary(statement) do
-    Regex.match?(~r/\s(?i:format)\s+RowBinary\s*\z/, statement)
+    statement |> String.trim_trailing() |> String.ends_with?("RowBinary")
   end
 
   defp format_row_binary?(statement) when is_list(statement) do
