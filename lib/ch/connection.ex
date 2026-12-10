@@ -31,8 +31,7 @@ defmodule Ch.Connection do
       handshake = Query.build("select 1, version()")
       params = DBConnection.Query.encode(handshake, _params = [], _opts = [])
 
-      with {:ok, conn} <- ensure_connected(conn),
-           {:ok, conn, responses} <- request_query(conn, params, [], receive_timeout(conn)) do
+      with {:ok, conn, responses} <- request_query(conn, params, [], receive_timeout(conn)) do
         case DBConnection.Query.decode(handshake, responses, _opts = []) do
           %Result{rows: [[1, version]]} ->
             conn =
@@ -55,7 +54,7 @@ defmodule Ch.Connection do
             {:error, reason}
         end
       else
-        {tag, reason, conn} when tag in [:error, :disconnect, :disconnect_and_retry] ->
+        {tag, reason, conn} when tag in [:error, :disconnect] ->
           {:ok, _conn} = HTTP.close(conn)
           {:error, reason}
       end
