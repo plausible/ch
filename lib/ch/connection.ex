@@ -23,6 +23,7 @@ defmodule Ch.Connection do
         conn
         |> HTTP.put_private(:scheme, scheme)
         |> HTTP.put_private(:timeout, opts[:timeout] || :timer.seconds(15))
+        |> HTTP.put_private(:disconnect_flag, :atomics.new(1, signed: false))
         |> maybe_put_private(:database, opts[:database])
         |> maybe_put_private(:username, opts[:username])
         |> maybe_put_private(:password, opts[:password])
@@ -147,7 +148,7 @@ defmodule Ch.Connection do
   end
 
   defp recv_declare_continue(conn, acc) do
-    case HTTP.recv(conn, 0, :infinity) do
+    case recv(conn, :infinity) do
       {:ok, conn, responses} ->
         case handle_recv_declare(responses, acc) do
           {:ok, columns, types, headers, reader} ->
@@ -217,7 +218,7 @@ defmodule Ch.Connection do
   end
 
   defp fetch(result, conn, %{responses: []} = reader) do
-    case HTTP.recv(conn, 0, :infinity) do
+    case recv(conn, :infinity) do
       {:ok, conn, responses} -> fetch(result, conn, %{reader | responses: responses})
       {:error, conn, reason, _responses} -> {:disconnect, reason, conn}
     end
@@ -355,6 +356,9 @@ defmodule Ch.Connection do
   end
 
   def disconnect(error, conn) do
+    # The connection process shares this flag with the client blocked in recv.
+    :atomics.put(HTTP.get_private(conn, :disconnect_flag), 1, 1)
+
     if match?(%DBConnection.ConnectionError{}, error) and
          HTTP.get_private(conn, :scheme) == :https do
       # A graceful TLS close can wait for the peer and leave the caller blocked in recv.
@@ -465,7 +469,7 @@ defmodule Ch.Connection do
   end
 
   defp recv_all(conn, deadline, [], status, headers, data) do
-    case HTTP.recv(conn, 0, remaining_timeout(deadline)) do
+    case recv_before_deadline(conn, deadline) do
       {:ok, conn, responses} ->
         recv_all(conn, deadline, responses, status, headers, data)
 
@@ -474,9 +478,33 @@ defmodule Ch.Connection do
     end
   end
 
-  @spec remaining_timeout(deadline) :: timeout
-  defp remaining_timeout(:infinity), do: :infinity
-  defp remaining_timeout(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
+  defp recv_before_deadline(conn, :infinity), do: recv(conn, :infinity)
+
+  defp recv_before_deadline(conn, deadline) do
+    timeout = deadline - System.monotonic_time(:millisecond)
+
+    if timeout > 0 do
+      recv(conn, timeout)
+    else
+      {:error, conn, Mint.TransportError.exception(reason: :timeout), []}
+    end
+  end
+
+  defp recv(conn, timeout) do
+    case HTTP.recv(conn, 0, timeout) do
+      {:ok, conn, _responses} = ok ->
+        # Mint treats EOF as the end of a close-delimited response.
+        if HTTP.open?(conn, :read) or
+             :atomics.get(HTTP.get_private(conn, :disconnect_flag), 1) == 0 do
+          ok
+        else
+          {:error, conn, Mint.TransportError.exception(reason: :closed), []}
+        end
+
+      {:error, _conn, _reason, _responses} = error ->
+        error
+    end
+  end
 
   defp maybe_put_private(conn, _k, nil), do: conn
   defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)
