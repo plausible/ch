@@ -1,6 +1,6 @@
 defmodule Ch.Query do
   @moduledoc "Query struct wrapping the SQL statement."
-  defstruct [:statement, :command, :encode, :decode, :multipart]
+  defstruct [:statement, :command, :decode, :multipart]
 
   @typedoc """
   The Query struct.
@@ -9,14 +9,12 @@ defmodule Ch.Query do
 
     * `:statement` - The SQL statement to be executed (as `t:iodata/0`).
     * `:command` - The detected or enforced SQL command type (e.g., `:select`, `:insert`).
-    * `:encode` - Whether to encode parameters (defaults to `true`).
     * `:decode` - Whether to decode the response (defaults to `true`).
     * `:multipart` - Whether to use `multipart/form-data` for the request (defaults to `false`).
   """
   @type t :: %__MODULE__{
           statement: iodata,
           command: command,
-          encode: boolean,
           decode: boolean,
           multipart: boolean
         }
@@ -25,14 +23,12 @@ defmodule Ch.Query do
   @spec build(iodata, [Ch.query_option()]) :: t
   def build(statement, opts \\ []) do
     command = Keyword.get(opts, :command) || extract_command(statement)
-    encode = Keyword.get(opts, :encode, true)
     decode = Keyword.get(opts, :decode, true)
     multipart = Keyword.get(opts, :multipart, false)
 
     %__MODULE__{
       statement: statement,
       command: command,
-      encode: encode,
       decode: decode,
       multipart: multipart
     }
@@ -129,18 +125,9 @@ defimpl DBConnection.Query, for: Ch.Query do
 
   @spec encode(Query.t(), params, [Ch.query_option()]) ::
           {query_params, Mint.Types.headers(), body}
-        when params: map | [term] | [row :: [term]] | iodata,
+        when params: map | [term] | [row :: [term]],
              query_params: [{String.t(), String.t()}],
              body: iodata
-
-  def encode(%Query{command: :insert, encode: false, statement: statement}, data, opts)
-      when is_list(data) or is_binary(data) do
-    {_query_params = [], headers(opts), [statement, ?\n | data]}
-  end
-
-  def encode(%Query{command: :insert, encode: false}, data, _opts) do
-    raise ArgumentError, "expected iodata for an INSERT with encode: false, got: #{inspect(data)}"
-  end
 
   def encode(%Query{command: :insert, statement: statement}, params, opts) do
     cond do
@@ -150,7 +137,8 @@ defimpl DBConnection.Query, for: Ch.Query do
         data = RowBinary.encode_rows(params, types)
         {_query_params = [], headers(opts), [statement, ?\n, header | data]}
 
-      format_row_binary?(statement) ->
+      (Keyword.has_key?(opts, :types) or match?([row | _] when is_list(row), params)) and
+          format_row_binary?(statement) ->
         types = Keyword.fetch!(opts, :types)
         data = RowBinary.encode_rows(params, types)
         {_query_params = [], headers(opts), [statement, ?\n | data]}
@@ -238,7 +226,7 @@ defimpl DBConnection.Query, for: Ch.Query do
   end
 
   defp format_row_binary?(statement) when is_binary(statement) do
-    statement |> String.trim_trailing() |> String.ends_with?("RowBinary")
+    Regex.match?(~r/\s(?i:format)\s+RowBinary\s*\z/, statement)
   end
 
   defp format_row_binary?(statement) when is_list(statement) do

@@ -20,7 +20,7 @@ defmodule Ch.RowBinaryStringTest do
       Ch.Test.query("TRUNCATE TABLE #{@string_table}")
 
       rowbinary = RowBinary.encode_rows(rows, ["UInt8", "String"])
-      Ch.query!(pool, "INSERT INTO #{@string_table} FORMAT RowBinary", rowbinary, encode: false)
+      Ch.query!(pool, ["INSERT INTO #{@string_table} FORMAT RowBinary", ?\n, rowbinary])
 
       assert Ch.query!(pool, "SELECT * FROM #{@string_table} ORDER BY id").rows == rows
     end
@@ -35,9 +35,7 @@ defmodule Ch.RowBinaryStringTest do
 
       rowbinary = RowBinary.encode_rows(rows, ["UInt8", "FixedString(8)"])
 
-      Ch.query!(pool, "INSERT INTO #{@fixed_string_table} FORMAT RowBinary", rowbinary,
-        encode: false
-      )
+      Ch.query!(pool, ["INSERT INTO #{@fixed_string_table} FORMAT RowBinary", ?\n, rowbinary])
 
       expected =
         Enum.map(rows, fn [id, value] ->
@@ -75,7 +73,7 @@ defmodule Ch.RowBinaryStringTest do
       Ch.Test.query("TRUNCATE TABLE #{@array_table}")
 
       rowbinary = RowBinary.encode_rows(rows, types)
-      Ch.query!(pool, "INSERT INTO #{@array_table} FORMAT RowBinary", rowbinary, encode: false)
+      Ch.query!(pool, ["INSERT INTO #{@array_table} FORMAT RowBinary", ?\n, rowbinary])
 
       expected =
         Enum.map(rows, fn [id, strings, fixed_strings, nullable_strings, lc_strings, lc_fixed] ->
@@ -117,9 +115,7 @@ defmodule Ch.RowBinaryStringTest do
 
     rowbinary = RowBinary.encode_rows(rows, ["UInt8", "String"])
 
-    Ch.query!(pool, "INSERT INTO row_binary_string_examples FORMAT RowBinary", rowbinary,
-      encode: false
-    )
+    Ch.query!(pool, ["INSERT INTO row_binary_string_examples FORMAT RowBinary", ?\n, rowbinary])
 
     assert Ch.query!(pool, "SELECT * FROM row_binary_string_examples ORDER BY id").rows == rows
   end
@@ -130,9 +126,7 @@ defmodule Ch.RowBinaryStringTest do
 
     rowbinary = RowBinary.encode_rows([[nil, nil]], ["String", "FixedString(3)"])
 
-    Ch.query!(pool, "INSERT INTO row_binary_string_nils FORMAT RowBinary", rowbinary,
-      encode: false
-    )
+    Ch.query!(pool, ["INSERT INTO row_binary_string_nils FORMAT RowBinary", ?\n, rowbinary])
 
     assert Ch.query!(pool, "SELECT * FROM row_binary_string_nils").rows == [["", <<0, 0, 0>>]]
   end

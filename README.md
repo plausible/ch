@@ -144,7 +144,8 @@ types = [:u64]
   Ch.query!(pid, "INSERT INTO ch_demo(id) FORMAT RowBinary", [[0], [1]], types: types)
 ```
 
-Note that RowBinary format encoding requires `:types` option to be provided.
+Pass `:types` to have Ch encode the rows. For already encoded rows, pass
+`["INSERT INTO ch_demo(id) FORMAT RowBinary\n", data]` as the SQL statement.
 
 Similarly, you can use [RowBinaryWithNamesAndTypes](https://clickhouse.com/docs/en/interfaces/formats/RowBinaryWithNamesAndTypes) which would additionally do something like a type check.
 
@@ -166,7 +167,7 @@ Ch.query!(pid, "CREATE TABLE IF NOT EXISTS ch_demo(id UInt64) ENGINE Null")
 csv = [0, 1] |> Enum.map(&to_string/1) |> Enum.intersperse(?\n)
 
 %Ch.Result{num_rows: 2} =
-  Ch.query!(pid, "INSERT INTO ch_demo(id) FORMAT CSV", csv, encode: false)
+  Ch.query!(pid, ["INSERT INTO ch_demo(id) FORMAT CSV\n", csv])
 ```
 
 #### Insert rows as chunked RowBinary stream
@@ -178,7 +179,7 @@ Ch.query!(pid, "CREATE TABLE IF NOT EXISTS ch_demo(id UInt64) ENGINE Null")
 
 :ok =
   DBConnection.run(pid, fn conn ->
-    insert = Ch.stream(conn, "INSERT INTO ch_demo(id) FORMAT RowBinary", [], encode: false)
+    insert = Ch.stream(conn, "INSERT INTO ch_demo(id) FORMAT RowBinary\n")
 
     Stream.repeatedly(fn -> [:rand.uniform(100)] end)
     |> Stream.chunk_every(100)

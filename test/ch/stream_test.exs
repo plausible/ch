@@ -73,9 +73,9 @@ defmodule Ch.StreamTest do
         |> Enum.into(
           Ch.stream(
             conn,
-            "insert into collect_stream(i) format RowBinary",
+            "insert into collect_stream(i) format RowBinary\n",
             _params = [],
-            Keyword.merge(query_options, encode: false)
+            query_options
           )
         )
       end)
@@ -97,12 +97,11 @@ defmodule Ch.StreamTest do
           Stream.repeatedly(fn -> raise "chunk producer failed" end)
         )
 
-      opts = Keyword.put(query_options, :encode, false)
-      statement = "insert into collect_aborted_stream(i) format RowBinary"
+      statement = "insert into collect_aborted_stream(i) format RowBinary\n"
 
       assert_raise RuntimeError, "chunk producer failed", fn ->
         DBConnection.run(conn, fn conn ->
-          Enum.into(chunks, Ch.stream(conn, statement, [], opts))
+          Enum.into(chunks, Ch.stream(conn, statement, [], query_options))
         end)
       end
 
