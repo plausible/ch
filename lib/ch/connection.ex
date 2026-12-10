@@ -316,7 +316,8 @@ defmodule Ch.Connection do
   end
 
   defp execute(%Query{}, {:stream, ref, :abort}, _opts, conn) do
-    # An empty chunk checks that this connection owns the request without finishing it.
+    # If the stream was given a pool, cleanup can check out a different socket.
+    # An empty chunk lets Mint verify the request ref before we disconnect.
     case HTTP.stream_request_body(conn, ref, []) do
       {:ok, conn} ->
         error =
