@@ -2,91 +2,173 @@ defmodule Ch do
   @moduledoc "Minimal HTTP ClickHouse client."
   alias Ch.{Connection, Query, Result}
 
-  @typedoc """
-  Options shared by both connection startup and query execution.
+  # DBConnection.available_start_options/0 omits some options used by its pools.
+  @db_start_keys DBConnection.available_start_options() ++
+                   ~w(debug max_lifetime shutdown spawn_opt)a
+  @ownership_keys ~w(label ownership_log ownership_mode ownership_timeout post_checkout pre_checkin)a
 
-  * `:database` - Database, defaults to `"default"`
-  * `:username` - Username
-  * `:password` - User password
-  * `:settings` - Keyword list of ClickHouse settings
-  """
-  @type common_option ::
-          {:database, String.t()}
-          | {:username, String.t()}
-          | {:password, String.t()}
-          | {:settings, Keyword.t()}
+  @common_options [
+    database: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      doc:
+        "ClickHouse database. Queries inherit the connection database, which defaults to the server default."
+    ],
+    username: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      doc: "ClickHouse username."
+    ],
+    password: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      redact: true,
+      doc: "ClickHouse user password."
+    ],
+    settings: [
+      type: :keyword_list,
+      type_spec: quote(do: Keyword.t()),
+      type_doc: "`t:Keyword.t/0`",
+      doc: "ClickHouse settings. Query settings override connection defaults."
+    ]
+  ]
 
-  @typedoc """
-  Options for starting the connection pool.
+  start_options = [
+    scheme: [
+      type: {:in, ["http", "https"]},
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      doc: ~s(HTTP scheme, either `"http"` or `"https"`. Defaults to `"http"`.)
+    ],
+    hostname: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      doc: ~s(Server hostname. Defaults to `"localhost"`.)
+    ],
+    port: [
+      type: {:in, 1..65535},
+      type_spec: quote(do: :inet.port_number()),
+      type_doc: "`t::inet.port_number/0`",
+      doc: "HTTP port. Defaults to `8123`."
+    ],
+    transport_opts: [
+      type: :any,
+      type_spec: quote(do: [:gen_tcp.connect_option() | :ssl.tls_client_option()]),
+      type_doc: "list of `t::gen_tcp.connect_option/0` or `t::ssl.tls_client_option/0`",
+      doc: "Options for the underlying transport. See `Mint.HTTP1.connect/4`."
+    ],
+    timeout: [
+      type: :timeout,
+      type_spec: quote(do: timeout()),
+      type_doc: "`t:timeout/0`",
+      doc: """
+      Total time in milliseconds to wait for the HTTP response to the startup handshake or an idle ping.
+      Defaults to `15_000` per response.
+      """
+    ]
+  ]
 
-  Includes all keys from `t:common_option/0` and `t:DBConnection.start_option/0` plus:
+  @start_options @common_options ++ start_options
+  @start_schema NimbleOptions.new!(@start_options)
 
-  * `:scheme` - HTTP scheme, defaults to `"http"`
-  * `:hostname` - server hostname, defaults to `"localhost"`
-  * `:port` - HTTP port, defaults to `8123`
-  * `:transport_opts` - options to be given to the transport being used. See `Mint.HTTP1.connect/4` for more info
-  * `:timeout` - Total time in milliseconds to wait for the HTTP response to the
-    startup handshake or an idle ping. Defaults to `15_000` per response.
-  """
+  query_options = [
+    command: [
+      type: {:custom, __MODULE__, :validate_command_option, []},
+      type_spec: quote(do: Ch.Query.command()),
+      type_doc: "`t:Ch.Query.command/0`",
+      doc: "SQL command tag. Ch detects it from the statement when omitted."
+    ],
+    headers: [
+      type: {:list, {:tuple, [:string, :string]}},
+      type_spec: quote(do: Mint.Types.headers()),
+      type_doc: "`t:Mint.Types.headers/0`",
+      redact: true,
+      doc: "Custom HTTP headers for the request."
+    ],
+    format: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      doc: "Custom ClickHouse response format."
+    ],
+    types: [
+      type: {:list, :any},
+      type_spec: quote(do: [String.t() | atom() | tuple()]),
+      doc: "Column types for RowBinary encoding or decoding."
+    ],
+    names: [
+      type: {:list, :any},
+      type_spec: quote(do: [iodata()]),
+      doc: "Column names for a RowBinaryWithNamesAndTypes INSERT. Requires matching `:types`."
+    ],
+    decode: [type: :boolean, doc: "Whether to decode the response. Defaults to `true`."],
+    multipart: [
+      type: :boolean,
+      doc: "Whether to send the query as multipart/form-data. Defaults to `false`."
+    ]
+  ]
+
+  # DBConnection also uses these options when checking out a connection.
+  @db_query_keys DBConnection.available_connection_options() ++ ~w(pool caller checkout_retries)a
+  @query_schema NimbleOptions.new!(@common_options ++ query_options)
+
+  @typedoc "Options shared by `start_link/1` and `query/4`."
+  @type common_option :: unquote(NimbleOptions.option_typespec(@common_options))
+
+  @typedoc "Options for starting the connection pool. See `start_link/1`."
   @type start_option ::
-          common_option
-          | {:scheme, String.t()}
-          | {:hostname, String.t()}
-          | {:port, :inet.port_number()}
-          | {:transport_opts, [:gen_tcp.connect_option() | :ssl.tls_client_option()]}
-          | {:timeout, timeout}
+          unquote(NimbleOptions.option_typespec(@start_schema))
           | DBConnection.start_option()
 
   @doc """
   Start the connection pool process.
 
-  See `t:start_option/0` for available options.
+  ## Options
+
+  #{NimbleOptions.docs(@start_schema)}
+
+  Also accepts `t:DBConnection.start_option/0`.
+
+  When you supply a `:configure` callback, the callback is responsible for validating startup options.
   """
   @doc since: "0.1.0"
   @spec start_link([start_option]) :: GenServer.on_start()
   def start_link(opts \\ []) do
+    validate_start_options!(opts)
     DBConnection.start_link(Connection, opts)
   end
 
   @doc """
   Returns a supervisor child specification for a connection pool.
 
-  See `t:start_option/0` for supported options.
+  Uses the same options and validation as `start_link/1`.
   """
   @doc since: "0.1.0"
   @spec child_spec([start_option]) :: :supervisor.child_spec()
   def child_spec(opts) do
+    validate_start_options!(opts)
     DBConnection.child_spec(Connection, opts)
   end
 
   @typedoc """
   Options for executing a query.
 
-  Includes all keys from `t:common_option/0` and `t:DBConnection.connection_option/0` plus:
+  #{NimbleOptions.docs(@query_schema)}
 
-  * `:command` - Command tag for the query
-  * `:headers` - Custom HTTP headers for the request
-  * `:format` - Custom response format for the request
-  * `:decode` - Whether to automatically decode the response
-  * `:multipart` - Whether to send the query as multipart/form-data
-  * `:timeout` - DBConnection timeout in milliseconds. For a query on a pool, it
-    covers waiting for and using the connection and defaults to `15_000` per
-    attempt. Queries and streams on an already checked-out connection use the
-    deadline set by that checkout.
+  Also accepts `t:DBConnection.connection_option/0`.
   """
   @type query_option ::
-          common_option
-          | {:command, Ch.Query.command()}
-          | {:headers, [{String.t(), String.t()}]}
-          | {:format, String.t()}
-          | {:types, [String.t() | atom | tuple]}
-          | {:decode, boolean}
-          | {:multipart, boolean}
+          unquote(NimbleOptions.option_typespec(@query_schema))
           | DBConnection.connection_option()
 
   @doc """
   Runs a query and returns the result as `{:ok, %Ch.Result{}}` or
   `{:error, Exception.t()}` if there was a database error.
+
+  Invalid Ch options raise `ArgumentError`.
 
   See `t:query_option/0` for available options.
   """
@@ -95,6 +177,7 @@ defmodule Ch do
           {:ok, Result.t()} | {:error, Exception.t()}
         when params: map | [term] | [row :: [term]]
   def query(conn, statement, params \\ [], opts \\ []) do
+    validate_query_options!(opts)
     query = Query.build(statement, opts)
 
     with {:ok, _query, result} <- DBConnection.execute(conn, query, params, opts) do
@@ -110,6 +193,7 @@ defmodule Ch do
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()
         when params: map | [term] | [row :: [term]]
   def query!(conn, statement, params \\ [], opts \\ []) do
+    validate_query_options!(opts)
     query = Query.build(statement, opts)
     DBConnection.execute!(conn, query, params, opts)
   end
@@ -117,6 +201,7 @@ defmodule Ch do
   @doc false
   @spec stream(DBConnection.t(), iodata, map | [term], [query_option]) :: Ch.Stream.t()
   def stream(conn, statement, params \\ [], opts \\ []) do
+    validate_query_options!(opts)
     query = Query.build(statement, opts)
     %Ch.Stream{conn: conn, query: query, params: params, opts: opts}
   end
@@ -126,6 +211,60 @@ defmodule Ch do
   @spec run(DBConnection.conn(), (DBConnection.t() -> any), Keyword.t()) :: any
   def run(conn, f, opts \\ []) when is_function(f, 1) do
     DBConnection.run(conn, f, opts)
+  end
+
+  defp validate_start_options!(opts) do
+    unless Keyword.keyword?(opts) do
+      raise ArgumentError, "expected Ch startup options to be a keyword list"
+    end
+
+    unless opts[:configure] do
+      db_keys =
+        if opts[:pool] == DBConnection.Ownership do
+          @db_start_keys ++ @ownership_keys
+        else
+          @db_start_keys
+        end
+
+      opts
+      |> Keyword.drop(db_keys)
+      |> validate_options!(@start_schema)
+    end
+  end
+
+  defp validate_query_options!([]), do: :ok
+
+  defp validate_query_options!(opts) do
+    unless Keyword.keyword?(opts) do
+      raise ArgumentError, "expected Ch query options to be a keyword list"
+    end
+
+    db_keys =
+      if opts[:pool] == DBConnection.Ownership do
+        [:name | @db_query_keys]
+      else
+        @db_query_keys
+      end
+
+    opts
+    |> Keyword.drop(db_keys)
+    |> validate_options!(@query_schema)
+  end
+
+  defp validate_options!(opts, schema) do
+    case NimbleOptions.validate(opts, schema) do
+      {:ok, _validated} -> :ok
+      {:error, error} -> raise ArgumentError, Exception.message(error)
+    end
+  end
+
+  @doc false
+  def validate_command_option(command) do
+    if is_atom(command) and not is_nil(command) do
+      {:ok, command}
+    else
+      {:error, "expected a non-nil atom"}
+    end
   end
 
   if Code.ensure_loaded?(Ecto.ParameterizedType) do

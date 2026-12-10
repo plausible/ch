@@ -7,6 +7,7 @@
 - Remove support for lazy insert bodies in `Ch.query/4` and `Ch.query!/4`. https://github.com/plausible/ch/pull/490
 - Remove the `:encode` option and raw INSERT payloads from query parameters. Preencoded data goes in the SQL statement. https://github.com/plausible/ch/pull/491
 - Preserve `JSON(...)` type options in `RowBinaryWithNamesAndTypes` insert headers. https://github.com/plausible/ch/issues/308
+- Validate startup and query options. https://github.com/plausible/ch/pull/481
 
 ## 0.9.4 (2026-12-02)
 
