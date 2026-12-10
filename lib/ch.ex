@@ -9,18 +9,12 @@ defmodule Ch do
   * `:username` - Username
   * `:password` - User password
   * `:settings` - Keyword list of ClickHouse settings
-  * `:timeout` - Timeout in milliseconds for each HTTP receive, defaulting to
-    `15_000` at pool startup. DBConnection separately allows `15_000` ms by
-    default per attempt to acquire and use a pooled connection. Pass `:timeout`
-    to `query/4` or `query!/4` to override the HTTP receive timeout and, when
-    querying a pool, the DBConnection timeout.
   """
   @type common_option ::
           {:database, String.t()}
           | {:username, String.t()}
           | {:password, String.t()}
           | {:settings, Keyword.t()}
-          | {:timeout, timeout}
 
   @typedoc """
   Options for starting the connection pool.
@@ -31,6 +25,8 @@ defmodule Ch do
   * `:hostname` - server hostname, defaults to `"localhost"`
   * `:port` - HTTP port, defaults to `8123`
   * `:transport_opts` - options to be given to the transport being used. See `Mint.HTTP1.connect/4` for more info
+  * `:timeout` - Total time in milliseconds to wait for the HTTP response to the
+    startup handshake or an idle ping. Defaults to `15_000` per response.
   """
   @type start_option ::
           common_option
@@ -38,6 +34,7 @@ defmodule Ch do
           | {:hostname, String.t()}
           | {:port, :inet.port_number()}
           | {:transport_opts, [:gen_tcp.connect_option() | :ssl.tls_client_option()]}
+          | {:timeout, timeout}
           | DBConnection.start_option()
 
   @doc """
@@ -72,6 +69,10 @@ defmodule Ch do
   * `:format` - Custom response format for the request
   * `:decode` - Whether to automatically decode the response
   * `:multipart` - Whether to send the query as multipart/form-data
+  * `:timeout` - DBConnection timeout in milliseconds. For a query on a pool, it
+    covers waiting for and using the connection and defaults to `15_000` per
+    attempt. Queries and streams on an already checked-out connection use the
+    deadline set by that checkout.
   """
   @type query_option ::
           common_option

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add `Ch.Error.query_id/1` to read the ClickHouse query ID from an error response. https://github.com/plausible/ch/pull/488
+- Use DBConnection's checkout deadline for query and stream I/O. https://github.com/plausible/ch/pull/485
 
 ## 0.9.4 (2026-12-02)
 

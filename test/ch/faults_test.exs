@@ -8,6 +8,7 @@ defmodule Ch.FaultsTest do
   end
 
   @socket_opts [:binary, {:active, true}, {:packet, :raw}]
+  @receive_timeout 800
 
   setup do
     # this setup makes the test act as MITM for clickhouse and ch's http conn (mint)
@@ -65,10 +66,14 @@ defmodule Ch.FaultsTest do
   end
 
   describe "connect/1 handshake" do
-    test "reconnects after timeout", %{port: port, listen: listen, clickhouse: clickhouse} do
+    test "reconnects when the response exceeds the timeout across reads", %{
+      port: port,
+      listen: listen,
+      clickhouse: clickhouse
+    } do
       log =
         capture_async_log(fn ->
-          Ch.start_link(port: port, timeout: 100, backoff_min: 0)
+          Ch.start_link(port: port, timeout: @receive_timeout, backoff_min: 0)
 
           # connect
           {:ok, mint} = :gen_tcp.accept(listen)
@@ -77,7 +82,7 @@ defmodule Ch.FaultsTest do
           handshake = intercept_packets(mint)
           assert handshake =~ "select 1, version()"
           :ok = :gen_tcp.send(clickhouse, handshake)
-          :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
+          assert_times_out_across_reads(mint, intercept_packets(clickhouse))
 
           # reconnect
           {:ok, mint} = :gen_tcp.accept(listen)
@@ -193,10 +198,14 @@ defmodule Ch.FaultsTest do
   end
 
   describe "ping/1" do
-    test "reconnects after timeout", %{port: port, listen: listen, clickhouse: clickhouse} do
+    test "reconnects when the response exceeds the timeout across reads", %{
+      port: port,
+      listen: listen,
+      clickhouse: clickhouse
+    } do
       log =
         capture_async_log(fn ->
-          Ch.start_link(port: port, timeout: 100, idle_interval: 20)
+          Ch.start_link(port: port, timeout: @receive_timeout, idle_interval: 20)
 
           # connect
           {:ok, mint} = :gen_tcp.accept(listen)
@@ -207,7 +216,7 @@ defmodule Ch.FaultsTest do
 
           # failed ping
           :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-          :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
+          assert_times_out_across_reads(mint, intercept_packets(clickhouse))
 
           # reconnect
           {:ok, mint} = :gen_tcp.accept(listen)
@@ -330,33 +339,65 @@ defmodule Ch.FaultsTest do
       assert {"x-proxy-id", "test-proxy"} in headers
     end
 
-    test "returns a query error after a response timeout", %{
+    test "returns a query error when the checkout times out during a response", %{
       port: port,
       listen: listen,
       clickhouse: clickhouse,
       query_options: query_options
     } do
-      capture_async_log(fn ->
-        {:ok, conn} = Ch.start_link(port: port, timeout: 100)
+      log =
+        capture_async_log(fn ->
+          conn = start_supervised!({Ch, port: port})
+          {:ok, mint} = :gen_tcp.accept(listen, 5_000)
 
-        # connect
-        {:ok, mint} = :gen_tcp.accept(listen)
+          # handshake
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+          :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
-        # handshake
-        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-        :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+          select =
+            Task.async(fn ->
+              Ch.query(conn, "select 1 + 1", [], [timeout: 500] ++ query_options)
+            end)
 
-        select =
-          Task.async(fn ->
-            Ch.query(conn, "select 1 + 1", [], query_options)
-          end)
+          # Forward only the beginning of the query response.
+          :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+          :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
 
-        # failed select 1 + 1
-        :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-        :ok = :gen_tcp.send(mint, first_byte(intercept_packets(clickhouse)))
+          assert {:error, %Mint.TransportError{reason: :closed}} = Task.await(select)
+          assert_receive {:tcp_closed, ^mint}
+        end)
 
-        assert {:error, %Mint.TransportError{reason: :timeout}} = Task.await(select)
-      end)
+      assert log =~ "it queued and checked out the connection for longer than"
+    end
+
+    test "uses the checkout timeout for queries on a checked-out connection", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      timeout = 250
+      conn = start_supervised!({Ch, port: port, timeout: timeout})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+      opts = [timeout: timeout] ++ query_options
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      select =
+        Task.async(fn ->
+          DBConnection.run(
+            conn,
+            fn conn -> Ch.query(conn, "select 1 + 1", [], opts) end,
+            timeout: 5_000
+          )
+        end)
+
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      response = intercept_packets(clickhouse)
+
+      # Hold the response past the timeout Ecto would pass to the query.
+      refute_receive {:tcp_closed, ^mint}, 500
+      :ok = :gen_tcp.send(mint, response)
+
+      assert {:ok, %Result{rows: [[2]]}} = Task.await(select)
     end
 
     test "returns a query error after a closed response", ctx do
@@ -637,12 +678,10 @@ defmodule Ch.FaultsTest do
   end
 
   describe "stream" do
-    test "returns the transport error when declaration times out", ctx do
+    test "returns the transport error when the checkout times out during declaration", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
       conn = start_supervised!({Ch, port: port})
       {:ok, mint} = :gen_tcp.accept(listen, 5_000)
-      opts = Keyword.put(query_options, :timeout, 200)
-
       :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
       :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
@@ -650,14 +689,16 @@ defmodule Ch.FaultsTest do
         stream =
           Task.async(fn ->
             assert_raise Mint.TransportError, fn ->
-              DBConnection.run(conn, fn conn ->
-                conn |> Ch.stream("SELECT 1", [], opts) |> Enum.to_list()
-              end)
+              DBConnection.run(
+                conn,
+                fn conn -> conn |> Ch.stream("SELECT 1", [], query_options) |> Enum.to_list() end,
+                timeout: 500
+              )
             end
           end)
 
         _request = intercept_packets(mint)
-        assert %Mint.TransportError{reason: :timeout} = Task.await(stream)
+        assert %Mint.TransportError{reason: :closed} = Task.await(stream)
       end)
     end
 
@@ -715,6 +756,15 @@ defmodule Ch.FaultsTest do
 
     assert %Mint.TransportError{reason: :closed} = Task.await(task)
     assert Ch.query!(ctx.direct, "SELECT count(*) FROM #{ctx.table}").rows == [[1]]
+  end
+
+  defp assert_times_out_across_reads(socket, <<first, second, _rest::binary>>) do
+    :ok = :gen_tcp.send(socket, <<first>>)
+    refute_receive {:tcp_closed, ^socket}, 500
+    :ok = :gen_tcp.send(socket, <<second>>)
+
+    # The connection closes before another full receive timeout elapses.
+    assert_receive {:tcp_closed, ^socket}, 550
   end
 
   defp first_byte(binary) do
