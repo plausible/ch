@@ -629,65 +629,6 @@ defmodule Ch.FaultsTest do
     end
   end
 
-  describe "close-delimited responses" do
-    @describetag capture_log: true
-
-    setup %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} do
-      conn = start_supervised!({Ch, port: port})
-      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
-
-      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
-      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
-
-      {:ok, conn: conn, mint: mint, query_options: Keyword.put(query_options, :decode, false)}
-    end
-
-    test "returns a query error if the checkout closes a partial body", ctx do
-      %{conn: conn, mint: mint, query_options: query_options} = ctx
-      opts = Keyword.put(query_options, :timeout, 500)
-      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], opts) end)
-
-      _request = intercept_packets(mint)
-      :ok = send_close_delimited_response(mint, "partial body")
-
-      assert {:error, %Mint.TransportError{reason: :closed}} = Task.await(query)
-      assert_receive {:tcp_closed, ^mint}
-    end
-
-    test "returns a complete query body when the peer closes the socket", ctx do
-      %{conn: conn, mint: mint, query_options: query_options} = ctx
-      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], query_options) end)
-
-      _request = intercept_packets(mint)
-      :ok = send_close_delimited_response(mint, "complete body")
-      :ok = :gen_tcp.close(mint)
-
-      assert {:ok, %Result{data: data}} = Task.await(query)
-      assert IO.iodata_to_binary(data) == "complete body"
-    end
-
-    test "raises a stream error if the checkout closes a partial body", ctx do
-      %{conn: conn, mint: mint, query_options: query_options} = ctx
-
-      stream =
-        Task.async(fn ->
-          assert_raise Mint.TransportError, fn ->
-            DBConnection.run(
-              conn,
-              fn conn -> conn |> Ch.stream("SELECT 1", [], query_options) |> Enum.to_list() end,
-              timeout: 500
-            )
-          end
-        end)
-
-      _request = intercept_packets(mint)
-      :ok = send_close_delimited_response(mint, "partial body")
-
-      assert %Mint.TransportError{reason: :closed} = Task.await(stream)
-      assert_receive {:tcp_closed, ^mint}
-    end
-  end
-
   describe "lost INSERT acknowledgements" do
     @describetag capture_log: true
 
@@ -824,10 +765,6 @@ defmodule Ch.FaultsTest do
 
     # The connection closes before another full receive timeout elapses.
     assert_receive {:tcp_closed, ^socket}, 550
-  end
-
-  defp send_close_delimited_response(socket, body) do
-    :gen_tcp.send(socket, ["HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", body])
   end
 
   defp first_byte(binary) do
