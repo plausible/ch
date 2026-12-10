@@ -164,17 +164,10 @@ the `:types` list. For `RowBinaryWithNamesAndTypes`, ClickHouse checks the type
 name exactly. Run `DESCRIBE TABLE` to get the spelling and option order to use
 in your code.
 
-```text
-$ clickhouse-client --multiline
+```console
+$ clickhouse-client
 
-:) CREATE TABLE ch_json_demo (
-     payload JSON(
-       SKIP debug,
-       user.id UInt64,
-       max_dynamic_paths = 16,
-       request Tuple(method String, status UInt16)
-     )
-   ) ENGINE = Memory;
+:) CREATE TABLE ch_json_demo (payload JSON(SKIP debug, user.id UInt64, max_dynamic_paths = 16, request Tuple(method String, status UInt16))) ENGINE = Memory;
 
 Ok.
 
