@@ -381,28 +381,6 @@ defmodule Ch.ConnectionTest do
       assert rows == [[1, "a"], [2, "b"]]
     end
 
-    test "chunked", %{table: table} = ctx do
-      types = ["UInt8", "String"]
-      rows = [[1, "a"], [2, "b"], [3, "c"]]
-
-      stream =
-        rows
-        |> Stream.chunk_every(2)
-        |> Stream.map(fn chunk -> RowBinary.encode_rows(chunk, types) end)
-
-      parameterize_query(
-        ctx,
-        "insert into #{table}(a, b) format RowBinary",
-        stream,
-        encode: false
-      )
-
-      assert {:ok, %{rows: rows}} =
-               parameterize_query(ctx, "select * from {table:Identifier}", %{"table" => table})
-
-      assert rows == [[1, "a"], [2, "b"], [3, "c"]]
-    end
-
     test "select", %{table: table} = ctx do
       parameterize_query(
         ctx,

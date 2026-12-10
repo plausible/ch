@@ -120,27 +120,26 @@ defimpl DBConnection.Query, for: Ch.Query do
     {:stream, encode(query, params, opts)}
   end
 
-  # stream: insert data chunk
-  @spec encode(Query.t(), {:stream, Mint.Types.request_ref(), iodata | :eof}, [Ch.query_option()]) ::
-          {:stream, Mint.Types.request_ref(), iodata | :eof}
+  # stream: insert data chunk or stop
+  @spec encode(Query.t(), {:stream, ref, data}, [Ch.query_option()]) :: {:stream, ref, data}
+        when ref: Mint.Types.request_ref(), data: iodata | :eof | :abort
   def encode(_query, {:stream, ref, data}, _opts) do
     {:stream, ref, data}
   end
 
   @spec encode(Query.t(), params, [Ch.query_option()]) ::
           {query_params, Mint.Types.headers(), body}
-        when params: map | [term] | [row :: [term]] | iodata | Enumerable.t(),
+        when params: map | [term] | [row :: [term]] | iodata,
              query_params: [{String.t(), String.t()}],
-             body: iodata | Enumerable.t()
+             body: iodata
 
-  def encode(%Query{command: :insert, encode: false, statement: statement}, data, opts) do
-    body =
-      case data do
-        _ when is_list(data) or is_binary(data) -> [statement, ?\n | data]
-        _ -> Stream.concat([[statement, ?\n]], data)
-      end
+  def encode(%Query{command: :insert, encode: false, statement: statement}, data, opts)
+      when is_list(data) or is_binary(data) do
+    {_query_params = [], headers(opts), [statement, ?\n | data]}
+  end
 
-    {_query_params = [], headers(opts), body}
+  def encode(%Query{command: :insert, encode: false}, data, _opts) do
+    raise ArgumentError, "expected iodata for an INSERT with encode: false, got: #{inspect(data)}"
   end
 
   def encode(%Query{command: :insert, statement: statement}, params, opts) do
