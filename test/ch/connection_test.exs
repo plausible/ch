@@ -390,7 +390,9 @@ defmodule Ch.ConnectionTest do
           RowBinary.encode_row(row, ["UInt8", "String"])
         end)
 
-      assert_raise ArgumentError, ~r/Ch\.stream\/4/, fn ->
+      message = "expected iodata for an INSERT with encode: false, got: #{inspect(stream)}"
+
+      assert_raise ArgumentError, message, fn ->
         parameterize_query(ctx, "insert into #{table}(a, b) format RowBinary", stream,
           encode: false,
           log: fn entry -> send(test, {:insert_log, entry}) end

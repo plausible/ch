@@ -138,9 +138,8 @@ defimpl DBConnection.Query, for: Ch.Query do
     {_query_params = [], headers(opts), [statement, ?\n | data]}
   end
 
-  def encode(%Query{command: :insert, encode: false}, _data, _opts) do
-    raise ArgumentError,
-          "expected iodata for an INSERT with encode: false. Use Ch.stream/4 to stream an insert."
+  def encode(%Query{command: :insert, encode: false}, data, _opts) do
+    raise ArgumentError, "expected iodata for an INSERT with encode: false, got: #{inspect(data)}"
   end
 
   def encode(%Query{command: :insert, statement: statement}, params, opts) do
