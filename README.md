@@ -161,19 +161,15 @@ rows = [[0], [1]]
 
 Pass Elixir maps as JSON column values. For `FORMAT RowBinary`, use `:json` in
 the `:types` list. For `RowBinaryWithNamesAndTypes`, ClickHouse checks the type
-name exactly. Use the name returned by `DESCRIBE TABLE` to keep the server's
-spelling and option order.
+name exactly. When writing the type name in your code, match the spelling and
+option order shown by `DESCRIBE TABLE`.
 
 ```elixir
 {:ok, pid} = Ch.start_link()
+type_name = "JSON(max_dynamic_paths=16, user_id UInt64)"
 
-Ch.query!(pid, """
-CREATE TABLE ch_json_demo (
-  payload JSON(max_dynamic_paths=16, user_id UInt64)
-) ENGINE Memory
-""")
+Ch.query!(pid, "CREATE TABLE ch_json_demo (payload #{type_name}) ENGINE Memory")
 
-%Ch.Result{rows: [["payload", type_name | _]]} = Ch.query!(pid, "DESCRIBE TABLE ch_json_demo")
 payload = %{"user_id" => 42, "action" => "signup"}
 
 %Ch.Result{num_rows: 1} =
@@ -185,8 +181,11 @@ payload = %{"user_id" => 42, "action" => "signup"}
 %Ch.Result{rows: [[^payload]]} = Ch.query!(pid, "SELECT payload FROM ch_json_demo")
 ```
 
-For Ecto fields of type `Ch`, pass the same server-reported type name as the
-field's `:type` option.
+In an `ecto_ch` schema, use the same type name in the field declaration.
+
+```elixir
+field :payload, Ch, type: "JSON(max_dynamic_paths=16, user_id UInt64)"
+```
 
 #### Insert rows in custom [format](https://clickhouse.com/docs/en/interfaces/formats)
 
