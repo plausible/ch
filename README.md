@@ -179,7 +179,7 @@ DESCRIBE TABLE ch_json_demo FORMAT Vertical;
 SQL
 ```
 
-Copy the `type` value from the output.
+Copy the `type` value from the output and decode it once for reuse across inserts.
 
 ```text
 name:               payload
@@ -188,7 +188,11 @@ type:               JSON(max_dynamic_paths=16, request Tuple(method String, stat
 
 ```elixir
 {:ok, pid} = Ch.start_link()
-type_name = "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
+
+payload_type =
+  Ch.Types.decode(
+    "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
+  )
 
 payload = %{
   "user" => %{"id" => 42},
@@ -200,7 +204,7 @@ payload = %{
 %Ch.Result{num_rows: 1} =
   Ch.query!(pid, "INSERT INTO ch_json_demo FORMAT RowBinaryWithNamesAndTypes", [[payload]],
     names: ["payload"],
-    types: [Ch.Types.decode(type_name)]
+    types: [payload_type]
   )
 
 stored_payload = Map.delete(payload, "debug")
