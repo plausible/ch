@@ -176,17 +176,16 @@ csv = [0, 1] |> Enum.map(&to_string/1) |> Enum.intersperse(?\n)
 
 Ch.query!(pid, "CREATE TABLE IF NOT EXISTS ch_demo(id UInt64) ENGINE Null")
 
-stream = Stream.repeatedly(fn -> [:rand.uniform(100)] end)
-chunked = Stream.chunk_every(stream, 100)
-encoded = Stream.map(chunked, fn chunk -> Ch.RowBinary.encode_rows(chunk, _types = ["UInt64"]) end)
-ten_encoded_chunks = Stream.take(encoded, 10)
-
-%Ch.Result{num_rows: 1000} =
+:ok =
   DBConnection.run(pid, fn conn ->
-    Enum.into(
-      ten_encoded_chunks,
-      Ch.stream(conn, "INSERT INTO ch_demo(id) FORMAT RowBinary", [], encode: false)
-    )
+    insert = Ch.stream(conn, "INSERT INTO ch_demo(id) FORMAT RowBinary", [], encode: false)
+
+    Stream.repeatedly(fn -> [:rand.uniform(100)] end)
+    |> Stream.chunk_every(100)
+    |> Stream.map(&Ch.RowBinary.encode_rows(&1, ["UInt64"]))
+    |> Stream.take(10)
+    |> Stream.into(insert)
+    |> Stream.run()
   end)
 ```
 
