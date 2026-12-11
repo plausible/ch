@@ -168,13 +168,17 @@ defmodule Ch do
   Runs a query and returns `{:ok, %Ch.Result{}}` on success or
   `{:error, Exception.t()}` on failure. Invalid Ch options raise `ArgumentError`.
 
+  Pass SQL parameters as a map keyed by placeholder name, such as
+  `%{"$0" => 42}` for `{$0:UInt8}`. The default is `%{}`. For a RowBinary
+  insert with `:types`, pass the rows to encode as a list of lists.
+
   See `t:query_option/0` for available options.
   """
   @doc since: "0.1.0"
   @spec query(DBConnection.conn(), iodata, params, [query_option]) ::
           {:ok, Result.t()} | {:error, Exception.t()}
-        when params: map | [term] | [row :: [term]]
-  def query(conn, statement, params \\ [], opts \\ []) do
+        when params: map | [row :: [term]]
+  def query(conn, statement, params \\ %{}, opts \\ []) do
     validate_query_options!(opts)
     query = Query.build(statement, opts)
 
@@ -187,19 +191,22 @@ defmodule Ch do
   Runs a query and returns the result directly. If the query fails, this function
   raises the exception that `query/4` would return, such as `Ch.Error` for a
   ClickHouse error response.
+
+  See `query/4` for the accepted parameters and options.
   """
   @doc since: "0.1.0"
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()
-        when params: map | [term] | [row :: [term]]
-  def query!(conn, statement, params \\ [], opts \\ []) do
+        when params: map | [row :: [term]]
+  def query!(conn, statement, params \\ %{}, opts \\ []) do
     validate_query_options!(opts)
     query = Query.build(statement, opts)
     DBConnection.execute!(conn, query, params, opts)
   end
 
   @doc false
-  @spec stream(DBConnection.t(), iodata, map | [term], [query_option]) :: Ch.Stream.t()
-  def stream(conn, statement, params \\ [], opts \\ []) do
+  @spec stream(DBConnection.t(), iodata, params, [query_option]) :: Ch.Stream.t()
+        when params: map | [row :: [term]]
+  def stream(conn, statement, params \\ %{}, opts \\ []) do
     validate_query_options!(opts)
     query = Query.build(statement, opts)
     %Ch.Stream{conn: conn, query: query, params: params, opts: opts}

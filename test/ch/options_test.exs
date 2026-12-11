@@ -20,7 +20,7 @@ defmodule Ch.OptionsTest do
           settings: [{"async_insert", 1, 2}]
         ] do
       assert_raise ArgumentError, ~r/#{key}/, fn ->
-        Ch.query(:unused_pool, "SELECT 1", [], [{key, value}])
+        Ch.query(:unused_pool, "SELECT 1", %{}, [{key, value}])
       end
     end
   end
@@ -29,7 +29,7 @@ defmodule Ch.OptionsTest do
     for {key, value} <- [password: ["sensitive"], headers: [{:authorization, "sensitive"}]] do
       error =
         assert_raise ArgumentError, ~r/#{key}/, fn ->
-          Ch.query(:unused_pool, "SELECT 1", [], [{key, value}])
+          Ch.query(:unused_pool, "SELECT 1", %{}, [{key, value}])
         end
 
       refute Exception.message(error) =~ "sensitive"
@@ -40,8 +40,8 @@ defmodule Ch.OptionsTest do
     conn = start_supervised!({Ch, database: Ch.Test.database()})
     opts = [timeout: 1_000, decode: true]
 
-    assert {:ok, %Ch.Result{rows: [[1]]}} = Ch.query(conn, "SELECT 1", [], opts)
-    assert %Ch.Stream{opts: ^opts} = Ch.stream(conn, "SELECT 1", [], opts)
+    assert {:ok, %Ch.Result{rows: [[1]]}} = Ch.query(conn, "SELECT 1", %{}, opts)
+    assert %Ch.Stream{opts: ^opts} = Ch.stream(conn, "SELECT 1", %{}, opts)
   end
 
   test "passes the pool name through for a named ownership checkout" do
@@ -50,11 +50,11 @@ defmodule Ch.OptionsTest do
     conn = start_supervised!({Ch, [ownership_mode: :manual] ++ opts})
 
     assert :ok = DBConnection.Ownership.ownership_checkout(conn, [])
-    assert {:ok, %Ch.Result{rows: [[1]]}} = Ch.query(name, "SELECT 1", [], opts)
-    assert %Ch.Stream{opts: ^opts} = Ch.stream(name, "SELECT 1", [], opts)
+    assert {:ok, %Ch.Result{rows: [[1]]}} = Ch.query(name, "SELECT 1", %{}, opts)
+    assert %Ch.Stream{opts: ^opts} = Ch.stream(name, "SELECT 1", %{}, opts)
 
     assert_raise ArgumentError, ~r/:name/, fn ->
-      Ch.stream(:unused_pool, "SELECT 1", [], name: name)
+      Ch.stream(:unused_pool, "SELECT 1", %{}, name: name)
     end
   end
 
@@ -64,7 +64,7 @@ defmodule Ch.OptionsTest do
     assert_raise ArgumentError, ~r/pool_metadata/, fn -> Ch.child_spec(opts) end
 
     assert_raise ArgumentError, ~r/pool_metadata/, fn ->
-      Ch.stream(:unused_pool, "SELECT 1", [], opts)
+      Ch.stream(:unused_pool, "SELECT 1", %{}, opts)
     end
   end
 end

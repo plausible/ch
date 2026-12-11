@@ -17,7 +17,7 @@ defmodule Ch.HeadersTest do
              Ch.query(
                conn,
                "select number from system.numbers limit 100",
-               [],
+               %{},
                Keyword.merge(query_options,
                  decode: false,
                  settings: [enable_http_compression: 1],
@@ -38,7 +38,7 @@ defmodule Ch.HeadersTest do
              Ch.query(
                conn,
                "select number from system.numbers limit 100",
-               [],
+               %{},
                Keyword.merge(query_options,
                  decode: false,
                  settings: [enable_http_compression: 1],
@@ -59,7 +59,7 @@ defmodule Ch.HeadersTest do
              Ch.query(
                conn,
                "select number from system.numbers limit 100",
-               [],
+               %{},
                Keyword.merge(query_options,
                  decode: false,
                  settings: [enable_http_compression: 1],

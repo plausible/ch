@@ -297,7 +297,7 @@ defmodule Ch.DynamicTest do
     assert parameterize_query!(
              ctx,
              "SELECT multiIf((number % 3) = 0, number, (number % 3) = 1, range(number + 1), NULL)::Dynamic AS d, dynamicType(d) FROM numbers(3)",
-             [],
+             %{},
              settings: [
                enable_variant_type: 1,
                use_variant_as_common_type: 1
@@ -358,7 +358,7 @@ defmodule Ch.DynamicTest do
     assert parameterize_query!(
              ctx,
              "SELECT CAST(materialize(map('key1', '42', 'key2', 'true', 'key3', '2020-01-01')), 'Map(String, Dynamic)') as map_of_dynamic, mapApply((k, v) -> (k, dynamicType(v)), map_of_dynamic) as map_of_dynamic_types;",
-             [],
+             %{},
              settings: [cast_string_to_dynamic_use_inference: 1]
            ).rows == [
              [

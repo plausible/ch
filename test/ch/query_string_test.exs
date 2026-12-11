@@ -20,7 +20,7 @@ defmodule Ch.QueryStringTest do
     end
 
     # example from https://clickhouse.com/docs/en/interfaces/http#tabs-in-url-parameters
-    assert Ch.query!(conn, "select splitByChar('\t', 'abc\t123')", [], query_options).rows ==
+    assert Ch.query!(conn, "select splitByChar('\t', 'abc\t123')", %{}, query_options).rows ==
              [[["abc", "123"]]]
 
     assert Ch.query!(

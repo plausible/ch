@@ -19,9 +19,9 @@ defmodule Ch.CalendarTest do
     on_exit(fn -> Calendar.put_time_zone_database(previous_time_zone_database) end)
 
     assert_raise ArgumentError, ~r/:utc_only_time_zone_database/, fn ->
-      parameterize_query!(ctx, "SELECT {$0:DateTime('Asia/Tokyo')}", [
-        ~N[2022-12-12 12:00:00]
-      ])
+      parameterize_query!(ctx, "SELECT {$0:DateTime('Asia/Tokyo')}", %{
+        "$0" => ~N[2022-12-12 12:00:00]
+      })
     end
   end
 end

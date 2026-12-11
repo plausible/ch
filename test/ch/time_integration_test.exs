@@ -102,7 +102,7 @@ defmodule Ch.TimeIntegrationTest do
              ]
            ]
 
-    result = Ch.query!(pool, query, [], format: "RowBinary", decode: false)
+    result = Ch.query!(pool, query, %{}, format: "RowBinary", decode: false)
 
     # Read the stored ticks as integers so decoding Time64(9) cannot hide lost precision.
     assert result.data

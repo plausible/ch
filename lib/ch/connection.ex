@@ -29,7 +29,7 @@ defmodule Ch.Connection do
         |> maybe_put_private(:settings, opts[:settings])
 
       handshake = Query.build("select 1, version()")
-      params = DBConnection.Query.encode(handshake, _params = [], _opts = [])
+      params = DBConnection.Query.encode(handshake, _params = %{}, _opts = [])
 
       with {:ok, conn, responses} <- request_query(conn, params, [], receive_timeout(conn)) do
         case DBConnection.Query.decode(handshake, responses, _opts = []) do

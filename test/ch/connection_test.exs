@@ -24,7 +24,7 @@ defmodule Ch.ConnectionTest do
 
   test "select with types", ctx do
     assert {:ok, %{num_rows: 1, rows: [[1]]}} =
-             parameterize_query(ctx, "select 1", [], types: ["UInt8"])
+             parameterize_query(ctx, "select 1", %{}, types: ["UInt8"])
   end
 
   test "select with params", ctx do
@@ -81,12 +81,12 @@ defmodule Ch.ConnectionTest do
 
     # when the timezone information is provided in the type, we don't need to rely on server timezone
     assert {:ok, %{num_rows: 1, rows: [[bkk_datetime]]}} =
-             parameterize_query(ctx, "select {$0:DateTime('Asia/Bangkok')}", [naive_noon])
+             parameterize_query(ctx, "select {$0:DateTime('Asia/Bangkok')}", %{"$0" => naive_noon})
 
     assert bkk_datetime == DateTime.from_naive!(naive_noon, "Asia/Bangkok")
 
     assert {:ok, %{num_rows: 1, rows: [[~U[2022-01-01 12:00:00Z]]]}} =
-             parameterize_query(ctx, "select {$0:DateTime('UTC')}", [naive_noon])
+             parameterize_query(ctx, "select {$0:DateTime('UTC')}", %{"$0" => naive_noon})
 
     assert {:ok, %{num_rows: 1, rows: [[["a", "b'", "\\'c"]]]}} =
              parameterize_query(ctx, "select {a:Array(String)}", %{"a" => ["a", "b'", "\\'c"]})
@@ -110,8 +110,9 @@ defmodule Ch.ConnectionTest do
     # assert {:ok, %{num_rows: 1, rows: [[^uuid_bin]]}} =
     #          parameterize_query(ctx, "select {a:UUID}", %{"a" => uuid_bin})
 
-    # pseudo-positional bind
-    assert {:ok, %{num_rows: 1, rows: [[1]]}} = parameterize_query(ctx, "select {$0:UInt8}", [1])
+    # Numbered parameter name
+    assert {:ok, %{num_rows: 1, rows: [[1]]}} =
+             parameterize_query(ctx, "select {$0:UInt8}", %{"$0" => 1})
   end
 
   test "utc datetime query param encoding", ctx do
@@ -119,15 +120,17 @@ defmodule Ch.ConnectionTest do
     msk = DateTime.new!(~D[2021-01-01], ~T[15:00:00], "Europe/Moscow")
     naive = utc |> DateTime.shift_zone!(Ch.Test.clickhouse_tz(ctx.conn)) |> DateTime.to_naive()
 
-    assert parameterize_query!(ctx, "select {$0:DateTime} as d, toString(d)", [utc]).rows ==
+    assert parameterize_query!(ctx, "select {$0:DateTime} as d, toString(d)", %{"$0" => utc}).rows ==
              [[~N[2021-01-01 12:00:00], to_string(naive)]]
 
-    assert parameterize_query!(ctx, "select {$0:DateTime('UTC')} as d, toString(d)", [utc]).rows ==
+    assert parameterize_query!(ctx, "select {$0:DateTime('UTC')} as d, toString(d)", %{
+             "$0" => utc
+           }).rows ==
              [[utc, "2021-01-01 12:00:00"]]
 
-    assert parameterize_query!(ctx, "select {$0:DateTime('Europe/Moscow')} as d, toString(d)", [
-             utc
-           ]).rows ==
+    assert parameterize_query!(ctx, "select {$0:DateTime('Europe/Moscow')} as d, toString(d)", %{
+             "$0" => utc
+           }).rows ==
              [[msk, "2021-01-01 15:00:00"]]
   end
 
@@ -139,7 +142,7 @@ defmodule Ch.ConnectionTest do
              parameterize_query!(
                ctx,
                "select {$0:DateTime('UTC')}, {$0:DateTime('Asia/Tokyo')}",
-               [jp]
+               %{"$0" => jp}
              ).rows
 
     assert inspect(utc) == "~U[2021-01-01 12:34:56Z]"
@@ -239,16 +242,18 @@ defmodule Ch.ConnectionTest do
     msk = DateTime.new!(~D[2021-01-01], ~T[15:00:00.123456], "Europe/Moscow")
     naive = utc |> DateTime.shift_zone!(Ch.Test.clickhouse_tz(ctx.conn)) |> DateTime.to_naive()
 
-    assert parameterize_query!(ctx, "select {$0:DateTime64(6)} as d, toString(d)", [utc]).rows ==
+    assert parameterize_query!(ctx, "select {$0:DateTime64(6)} as d, toString(d)", %{"$0" => utc}).rows ==
              [[~N[2021-01-01 12:00:00.123456], to_string(naive)]]
 
-    assert parameterize_query!(ctx, "select {$0:DateTime64(6, 'UTC')} as d, toString(d)", [utc]).rows ==
+    assert parameterize_query!(ctx, "select {$0:DateTime64(6, 'UTC')} as d, toString(d)", %{
+             "$0" => utc
+           }).rows ==
              [[utc, "2021-01-01 12:00:00.123456"]]
 
     assert parameterize_query!(
              ctx,
              "select {$0:DateTime64(6,'Europe/Moscow')} as d, toString(d)",
-             [utc]
+             %{"$0" => utc}
            ).rows ==
              [[msk, "2021-01-01 15:00:00.123456"]]
   end
@@ -259,7 +264,7 @@ defmodule Ch.ConnectionTest do
     utc = ~U[2021-01-01 12:00:00.000000Z]
     naive = utc |> DateTime.shift_zone!(Ch.Test.clickhouse_tz(ctx.conn)) |> DateTime.to_naive()
 
-    assert parameterize_query!(ctx, "select {$0:DateTime64(6)} as d, toString(d)", [utc]).rows ==
+    assert parameterize_query!(ctx, "select {$0:DateTime64(6)} as d, toString(d)", %{"$0" => utc}).rows ==
              [[~N[2021-01-01 12:00:00.000000], to_string(naive)]]
   end
 
@@ -269,18 +274,18 @@ defmodule Ch.ConnectionTest do
     utc = ~U[2024-05-26 20:00:46.099856Z]
     naive = utc |> DateTime.shift_zone!(Ch.Test.clickhouse_tz(ctx.conn)) |> DateTime.to_naive()
 
-    assert parameterize_query!(ctx, "select {$0:DateTime64(6)} as d, toString(d)", [utc]).rows ==
+    assert parameterize_query!(ctx, "select {$0:DateTime64(6)} as d, toString(d)", %{"$0" => utc}).rows ==
              [[~N[2024-05-26 20:00:46.099856Z], to_string(naive)]]
   end
 
   test "select with options", ctx do
     assert {:ok, %{num_rows: 1, rows: [["async_insert", "Bool", "1"]]}} =
-             parameterize_query(ctx, "show settings like 'async_insert'", [],
+             parameterize_query(ctx, "show settings like 'async_insert'", %{},
                settings: [async_insert: 1]
              )
 
     assert {:ok, %{num_rows: 1, rows: [["async_insert", "Bool", "0"]]}} =
-             parameterize_query(ctx, "show settings like 'async_insert'", [],
+             parameterize_query(ctx, "show settings like 'async_insert'", %{},
                settings: [async_insert: 0]
              )
   end
@@ -294,7 +299,7 @@ defmodule Ch.ConnectionTest do
 
   test "create with options", ctx do
     assert {:error, %Ch.Error{code: 164, message: message}} =
-             parameterize_query(ctx, "create table create_example(a UInt8) engine = Memory", [],
+             parameterize_query(ctx, "create table create_example(a UInt8) engine = Memory", %{},
                settings: [readonly: 1]
              )
 
@@ -328,7 +333,7 @@ defmodule Ch.ConnectionTest do
       parameterize_query(
         ctx,
         "insert into {$0:Identifier}(a, b) values ({$1:UInt8},{$2:String}),({$3:UInt8},{$4:String})",
-        [table, 4, "d", 5, "e"]
+        %{"$0" => table, "$1" => 4, "$2" => "d", "$3" => 5, "$4" => "e"}
       )
 
       assert {:ok, %{rows: rows}} =
@@ -401,7 +406,7 @@ defmodule Ch.ConnectionTest do
                parameterize_query(
                  ctx,
                  "insert into {$0:Identifier}(a, b) select a, b from {$0:Identifier} where a > {$1:UInt8}",
-                 [table, 1]
+                 %{"$0" => table, "$1" => 1}
                )
 
       assert {:ok, %{rows: new_rows}} =
@@ -424,7 +429,7 @@ defmodule Ch.ConnectionTest do
     settings = [allow_experimental_lightweight_delete: 1]
 
     assert {:ok, %{rows: [], data: [], command: :delete}} =
-             parameterize_query(ctx, "delete from delete_t where 1", [], settings: settings)
+             parameterize_query(ctx, "delete from delete_t where 1", %{}, settings: settings)
   end
 
   test "query!", ctx do
@@ -637,7 +642,7 @@ defmodule Ch.ConnectionTest do
     test "json", ctx do
       settings = [allow_experimental_object_type: 1]
 
-      parameterize_query!(ctx, "CREATE TABLE json(o JSON) ENGINE = Memory", [],
+      parameterize_query!(ctx, "CREATE TABLE json(o JSON) ENGINE = Memory", %{},
         settings: settings
       )
 
@@ -677,11 +682,11 @@ defmodule Ch.ConnectionTest do
           ]
         end
 
-      assert parameterize_query!(ctx, ~s|select '{"answer":42}'::JSON::String|, [],
+      assert parameterize_query!(ctx, ~s|select '{"answer":42}'::JSON::String|, %{},
                settings: [enable_json_type: 1]
              ).rows == expected1
 
-      parameterize_query!(ctx, "CREATE TABLE test_json_as_string(json JSON) ENGINE = Memory", [],
+      parameterize_query!(ctx, "CREATE TABLE test_json_as_string(json JSON) ENGINE = Memory", %{},
         settings: [enable_json_type: 1]
       )
 
@@ -698,7 +703,7 @@ defmodule Ch.ConnectionTest do
         ]
       )
 
-      assert parameterize_query!(ctx, "select json::String from test_json_as_string", [],
+      assert parameterize_query!(ctx, "select json::String from test_json_as_string", %{},
                settings: [enable_json_type: 1]
              ).rows == expected2
     end
@@ -833,9 +838,10 @@ defmodule Ch.ConnectionTest do
                [{1, "a"}, "Tuple(UInt8, String)"]
              ]
 
-      assert parameterize_query!(ctx, "SELECT {$0:Tuple(Int8, String)}", [{-1, "abs"}]).rows == [
-               [{-1, "abs"}]
-             ]
+      assert parameterize_query!(ctx, "SELECT {$0:Tuple(Int8, String)}", %{"$0" => {-1, "abs"}}).rows ==
+               [
+                 [{-1, "abs"}]
+               ]
 
       assert parameterize_query!(ctx, "SELECT tuple('a') AS x").rows == [[{"a"}]]
 
@@ -896,14 +902,18 @@ defmodule Ch.ConnectionTest do
       naive_noon = ~N[2022-12-12 12:00:00]
 
       assert {:ok, %{num_rows: 1, rows: [[~U[2022-12-12 12:00:00Z], "2022-12-12 12:00:00"]]}} =
-               parameterize_query(ctx, "select {$0:DateTime('UTC')} as d, toString(d)", [
-                 naive_noon
-               ])
+               parameterize_query(ctx, "select {$0:DateTime('UTC')} as d, toString(d)", %{
+                 "$0" => naive_noon
+               })
 
       assert {:ok, %{num_rows: 1, rows: rows}} =
-               parameterize_query(ctx, "select {$0:DateTime('Asia/Bangkok')} as d, toString(d)", [
-                 naive_noon
-               ])
+               parameterize_query(
+                 ctx,
+                 "select {$0:DateTime('Asia/Bangkok')} as d, toString(d)",
+                 %{
+                   "$0" => naive_noon
+                 }
+               )
 
       assert rows == [
                [
@@ -937,15 +947,21 @@ defmodule Ch.ConnectionTest do
              ]
 
       assert {:ok, %{num_rows: 1, rows: [[~D[1900-01-01], "1900-01-01"]]}} =
-               parameterize_query(ctx, "select {$0:Date32} as d, toString(d)", [~D[1900-01-01]])
+               parameterize_query(ctx, "select {$0:Date32} as d, toString(d)", %{
+                 "$0" => ~D[1900-01-01]
+               })
 
       # max
       assert {:ok, %{num_rows: 1, rows: [[~D[2299-12-31], "2299-12-31"]]}} =
-               parameterize_query(ctx, "select {$0:Date32} as d, toString(d)", [~D[2299-12-31]])
+               parameterize_query(ctx, "select {$0:Date32} as d, toString(d)", %{
+                 "$0" => ~D[2299-12-31]
+               })
 
       # min
       assert {:ok, %{num_rows: 1, rows: [[~D[1900-01-01], "1900-01-01"]]}} =
-               parameterize_query(ctx, "select {$0:Date32} as d, toString(d)", [~D[1900-01-01]])
+               parameterize_query(ctx, "select {$0:Date32} as d, toString(d)", %{
+                 "$0" => ~D[1900-01-01]
+               })
 
       parameterize_query!(
         ctx,
@@ -985,15 +1001,15 @@ defmodule Ch.ConnectionTest do
       parameterize_query!(
         ctx,
         "CREATE TABLE time_t(`time` Time, `event_id` UInt8) ENGINE = Memory",
-        [],
+        %{},
         settings: settings
       )
 
       on_exit(fn ->
-        Ch.Test.query("DROP TABLE time_t", [], settings: settings)
+        Ch.Test.query("DROP TABLE time_t", %{}, settings: settings)
       end)
 
-      parameterize_query!(ctx, "INSERT INTO time_t VALUES ('100:00:00', 1), (12453, 2)", [],
+      parameterize_query!(ctx, "INSERT INTO time_t VALUES ('100:00:00', 1), (12453, 2)", %{},
         settings: settings
       )
 
@@ -1004,7 +1020,7 @@ defmodule Ch.ConnectionTest do
       assert_raise ArgumentError,
                    "ClickHouse Time value 3.6e5 (seconds) is out of Elixir's Time range (00:00:00.000000 - 23:59:59.999999)",
                    fn ->
-                     parameterize_query!(ctx, "select * from time_t", [], settings: settings)
+                     parameterize_query!(ctx, "select * from time_t", %{}, settings: settings)
                    end
 
       parameterize_query!(
@@ -1022,7 +1038,7 @@ defmodule Ch.ConnectionTest do
       assert parameterize_query!(
                ctx,
                "select * from time_t where event_id > 1 order by event_id",
-               [],
+               %{},
                settings: settings
              ).rows ==
                [[~T[03:27:33], 2], [~T[00:00:00], 3], [~T[12:34:56], 4], [~T[23:59:59], 5]]
@@ -1036,18 +1052,18 @@ defmodule Ch.ConnectionTest do
       parameterize_query!(
         ctx,
         "CREATE TABLE time64_3_t(`time` Time64(3), `event_id` UInt8) ENGINE = Memory",
-        [],
+        %{},
         settings: settings
       )
 
       on_exit(fn ->
-        Ch.Test.query("DROP TABLE time64_3_t", [], settings: settings)
+        Ch.Test.query("DROP TABLE time64_3_t", %{}, settings: settings)
       end)
 
       parameterize_query!(
         ctx,
         "INSERT INTO time64_3_t VALUES (15463123, 1), (154600.123, 2), ('100:00:00', 3);",
-        [],
+        %{},
         settings: settings
       )
 
@@ -1058,7 +1074,7 @@ defmodule Ch.ConnectionTest do
       assert_raise ArgumentError,
                    "ClickHouse Time value 154600.123 (seconds) is out of Elixir's Time range (00:00:00.000000 - 23:59:59.999999)",
                    fn ->
-                     parameterize_query!(ctx, "select * from time64_3_t", [], settings: settings)
+                     parameterize_query!(ctx, "select * from time64_3_t", %{}, settings: settings)
                    end
 
       parameterize_query!(
@@ -1098,12 +1114,12 @@ defmodule Ch.ConnectionTest do
       parameterize_query!(
         ctx,
         "CREATE TABLE time64_6_t(`time` Time64(6), `event_id` UInt8) ENGINE = Memory",
-        [],
+        %{},
         settings: settings
       )
 
       on_exit(fn ->
-        Ch.Test.query("DROP TABLE time64_6_t", [], settings: settings)
+        Ch.Test.query("DROP TABLE time64_6_t", %{}, settings: settings)
       end)
 
       parameterize_query!(
@@ -1123,7 +1139,7 @@ defmodule Ch.ConnectionTest do
       assert parameterize_query!(
                ctx,
                "select * from time64_6_t order by event_id",
-               [],
+               %{},
                settings: settings
              ).rows ==
                [
@@ -1142,12 +1158,12 @@ defmodule Ch.ConnectionTest do
       parameterize_query!(
         ctx,
         "CREATE TABLE time64_9_t(`time` Time64(9), `event_id` UInt8) ENGINE = Memory",
-        [],
+        %{},
         settings: settings
       )
 
       on_exit(fn ->
-        Ch.Test.query("DROP TABLE time64_9_t", [], settings: settings)
+        Ch.Test.query("DROP TABLE time64_9_t", %{}, settings: settings)
       end)
 
       parameterize_query!(
@@ -1167,7 +1183,7 @@ defmodule Ch.ConnectionTest do
       assert parameterize_query!(
                ctx,
                "select * from time64_9_t order by event_id",
-               [],
+               %{},
                settings: settings
              ).rows ==
                [
@@ -1349,7 +1365,7 @@ defmodule Ch.ConnectionTest do
     end
 
     test "can encode and then decode Point in query params", ctx do
-      assert parameterize_query!(ctx, "select {$0:Point}", [{10, 10}]).rows == [
+      assert parameterize_query!(ctx, "select {$0:Point}", %{"$0" => {10, 10}}).rows == [
                _row = [_point = {10.0, 10.0}]
              ]
     end
@@ -1374,7 +1390,7 @@ defmodule Ch.ConnectionTest do
       assert parameterize_query!(
                ctx,
                "SELECT p, toTypeName(p) FROM geo_point ORDER BY p ASC",
-               [],
+               %{},
                format: "JSONCompact"
              ).rows
              |> Jason.decode!()
@@ -1394,7 +1410,7 @@ defmodule Ch.ConnectionTest do
 
     test "can encode and then decode Ring in query params", ctx do
       ring = [{0.0, 1.0}, {10.0, 3.0}]
-      assert parameterize_query!(ctx, "select {$0:Ring}", [ring]).rows == [_row = [ring]]
+      assert parameterize_query!(ctx, "select {$0:Ring}", %{"$0" => ring}).rows == [_row = [ring]]
     end
 
     test "can insert and select Ring", ctx do
@@ -1419,7 +1435,7 @@ defmodule Ch.ConnectionTest do
       assert parameterize_query!(
                ctx,
                "SELECT r, toTypeName(r) FROM geo_ring ORDER BY r ASC",
-               [],
+               %{},
                format: "JSONCompact"
              ).rows
              |> Jason.decode!()
@@ -1440,7 +1456,10 @@ defmodule Ch.ConnectionTest do
 
     test "can encode and then decode Polygon in query params", ctx do
       polygon = [[{0.0, 1.0}, {10.0, 3.0}], [], [{2, 2}]]
-      assert parameterize_query!(ctx, "select {$0:Polygon}", [polygon]).rows == [_row = [polygon]]
+
+      assert parameterize_query!(ctx, "select {$0:Polygon}", %{"$0" => polygon}).rows == [
+               _row = [polygon]
+             ]
     end
 
     test "can insert and select Polygon", ctx do
@@ -1477,7 +1496,7 @@ defmodule Ch.ConnectionTest do
       assert parameterize_query!(
                ctx,
                "SELECT pg, toTypeName(pg) FROM geo_polygon ORDER BY pg ASC",
-               [],
+               %{},
                format: "JSONCompact"
              ).rows
              |> Jason.decode!()
@@ -1504,9 +1523,10 @@ defmodule Ch.ConnectionTest do
     test "can encode and then decode MultiPolygon in query params", ctx do
       multipolygon = [[[{0.0, 1.0}, {10.0, 3.0}], [], [{2, 2}]], [], [[{3, 3}]]]
 
-      assert parameterize_query!(ctx, "select {$0:MultiPolygon}", [multipolygon]).rows == [
-               _row = [multipolygon]
-             ]
+      assert parameterize_query!(ctx, "select {$0:MultiPolygon}", %{"$0" => multipolygon}).rows ==
+               [
+                 _row = [multipolygon]
+               ]
     end
 
     test "can insert and select MultiPolygon", ctx do
@@ -1565,7 +1585,7 @@ defmodule Ch.ConnectionTest do
       assert parameterize_query!(
                ctx,
                "SELECT mpg, toTypeName(mpg) FROM geo_multipolygon ORDER BY mpg ASC",
-               [],
+               %{},
                format: "JSONCompact"
              ).rows
              |> Jason.decode!()
@@ -1585,7 +1605,7 @@ defmodule Ch.ConnectionTest do
   describe "options" do
     test "errors on invalid creds", ctx do
       assert {:error, %Ch.Error{code: 516} = error} =
-               parameterize_query(ctx, "select 1 + 1", _params = [],
+               parameterize_query(ctx, "select 1 + 1", _params = %{},
                  username: "no-exists",
                  password: "wrong"
                )
@@ -1596,7 +1616,7 @@ defmodule Ch.ConnectionTest do
 
     test "errors on invalid database", ctx do
       assert {:error, %Ch.Error{code: 81} = error} =
-               parameterize_query(ctx, "select 1 + 1", _params = [], database: "no-db")
+               parameterize_query(ctx, "select 1 + 1", _params = %{}, database: "no-db")
 
       assert Exception.message(error) =~ "`no-db`"
       assert Exception.message(error) =~ "UNKNOWN_DATABASE"
@@ -1604,7 +1624,7 @@ defmodule Ch.ConnectionTest do
 
     test "can provide custom database", ctx do
       assert {:ok, %{num_rows: 1, rows: [[2]]}} =
-               parameterize_query(ctx, "select 1 + 1", [], database: "default")
+               parameterize_query(ctx, "select 1 + 1", %{}, database: "default")
     end
   end
 

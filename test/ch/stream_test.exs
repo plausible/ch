@@ -74,7 +74,7 @@ defmodule Ch.StreamTest do
           Ch.stream(
             conn,
             "insert into collect_stream(i) format RowBinary\n",
-            _params = [],
+            _params = %{},
             query_options
           )
         )
@@ -101,7 +101,7 @@ defmodule Ch.StreamTest do
 
       assert_raise RuntimeError, "chunk producer failed", fn ->
         DBConnection.run(conn, fn conn ->
-          Enum.into(chunks, Ch.stream(conn, statement, [], query_options))
+          Enum.into(chunks, Ch.stream(conn, statement, %{}, query_options))
         end)
       end
 
