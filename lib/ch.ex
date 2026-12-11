@@ -265,27 +265,14 @@ defmodule Ch do
   def query_option_keys, do: @query_option_keys
 
   defp validate_options(opts, schema) do
-    with true <- Keyword.keyword?(opts),
-         nil <- Enum.find(opts, &improper_list_option?/1) do
+    if Keyword.keyword?(opts) do
       case NimbleOptions.validate(opts, schema) do
         {:ok, validated} -> {:ok, validated}
         {:error, error} -> {:error, ArgumentError.exception(Exception.message(error))}
       end
     else
-      false ->
-        {:error, ArgumentError.exception("expected options to be a keyword list")}
-
-      {key, _value} ->
-        message = "invalid value for #{inspect(key)} option: expected a proper list"
-        {:error, ArgumentError.exception(message)}
+      {:error, ArgumentError.exception("expected options to be a keyword list")}
     end
-  end
-
-  # NimbleOptions enumerates these values, which raises if the list has an improper tail.
-  defp improper_list_option?({_key, value}) when length(value) >= 0, do: false
-
-  defp improper_list_option?({key, value}) do
-    key in [:settings, :headers, :types, :names] and is_list(value)
   end
 
   @doc false
