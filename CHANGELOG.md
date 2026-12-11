@@ -76,11 +76,6 @@
 
   ```elixir
   rows = [[%{"event" => "signup"}]]
-
-  # before, use plain RowBinary to omit the type header
-  Ch.query!(pool, "INSERT INTO events(payload) FORMAT RowBinary", rows, types: [:json])
-
-  # after
   type = Ch.Types.decode("JSON(max_dynamic_paths=16)")
 
   Ch.query!(pool, "INSERT INTO events(payload) FORMAT RowBinaryWithNamesAndTypes", rows,
