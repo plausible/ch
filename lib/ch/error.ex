@@ -3,14 +3,14 @@ defmodule Ch.Error do
   defexception [:code, :message, :status, :headers]
 
   @typedoc """
-  An error built by Ch from a complete HTTP response. See [ErrorCodes.cpp](https://github.com/ClickHouse/ClickHouse/blob/5ce532e6f930c6f7fbdfa98b0327cc007df894b7/src/Common/ErrorCodes.cpp#) for ClickHouse error codes.
+  ClickHouse lists its numeric error codes in [ErrorCodes.cpp](https://github.com/ClickHouse/ClickHouse/blob/5ce532e6f930c6f7fbdfa98b0327cc007df894b7/src/Common/ErrorCodes.cpp#).
 
   ## Fields
 
-    * `:code` - The numeric ClickHouse error code from the response header, if available
-    * `:message` - The HTTP response body
-    * `:status` - The HTTP response status
-    * `:headers` - The HTTP response headers with lowercase names
+    * `:code` - The numeric ClickHouse error code from the response header, if available.
+    * `:message` - The HTTP response body.
+    * `:status` - The HTTP response status.
+    * `:headers` - The HTTP response headers with lowercase names.
   """
   @type t :: %__MODULE__{
           code: non_neg_integer | nil,

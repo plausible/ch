@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- Add `Ch.Error.query_id/1` to read the ClickHouse query ID from an error response. https://github.com/plausible/ch/pull/488
-- Use DBConnection's checkout deadline for query and stream I/O. https://github.com/plausible/ch/pull/485
-- Remove support for lazy insert bodies in `Ch.query/4` and `Ch.query!/4`. https://github.com/plausible/ch/pull/490
-- Remove the `:encode` option and raw INSERT payloads from query parameters. Preencoded data goes in the SQL statement. https://github.com/plausible/ch/pull/491
-- Preserve `JSON(...)` type options in `RowBinaryWithNamesAndTypes` insert headers. https://github.com/plausible/ch/issues/308
-- Validate startup and query options. https://github.com/plausible/ch/pull/481
-- Reserve `Ch.Error` for HTTP error responses and use `RuntimeError` for the client failures it previously represented. https://github.com/plausible/ch/pull/496
+- Read the ClickHouse query ID from an error response with `Ch.Error.query_id/1`. [#488](https://github.com/plausible/ch/pull/488)
+- Query and stream I/O now use DBConnection's checkout deadline. [#485](https://github.com/plausible/ch/pull/485)
+- Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. [#490](https://github.com/plausible/ch/pull/490)
+- Append preencoded insert data to the SQL statement as iodata. Ch has removed the `:encode` option and support for passing raw insert payloads as query parameters. [#491](https://github.com/plausible/ch/pull/491)
+- `RowBinaryWithNamesAndTypes` inserts now preserve `JSON(...)` type options in the header. [#308](https://github.com/plausible/ch/issues/308)
+- Ch validates startup and query options. Invalid Ch options raise `ArgumentError`. [#481](https://github.com/plausible/ch/pull/481)
+- Reserve `Ch.Error` for HTTP error responses and use `RuntimeError` for the client failures it previously represented. [#496](https://github.com/plausible/ch/pull/496)
 
 ## 0.9.4 (2026-12-02)
 

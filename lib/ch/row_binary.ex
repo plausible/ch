@@ -702,7 +702,9 @@ defmodule Ch.RowBinary do
   end
 
   @doc """
-  Same as `decode_rows/1` but the first element is a list of column names.
+  Decodes column names and rows from `RowBinaryWithNamesAndTypes`.
+
+  The returned list starts with the column names, followed by the rows.
 
   Example:
 
@@ -717,8 +719,10 @@ defmodule Ch.RowBinary do
   end
 
   @doc """
-  Same as `decode_names_and_rows/1` but the second element is a list of
-  ClickHouse type names as strings.
+  Decodes column names, ClickHouse type names, and rows from `RowBinaryWithNamesAndTypes`.
+
+  The returned list starts with the column names. A list of type names as strings
+  comes next, followed by the rows.
 
   Example:
 
