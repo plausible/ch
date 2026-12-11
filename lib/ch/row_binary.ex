@@ -195,9 +195,7 @@ defmodule Ch.RowBinary do
   def encode({:json, _options}, json), do: encode(:json, json)
 
   def encode(:json, json) do
-    # assuming it can be sent as text and not "native" binary JSON
-    # i.e. assumes `settings: [input_format_binary_read_json_as_string: 1]`
-    # TODO
+    # ClickHouse reads the JSON as text with `input_format_binary_read_json_as_string: 1`.
     encode(:string, JSON.encode_to_iodata!(json))
   end
 
