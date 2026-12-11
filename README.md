@@ -71,25 +71,27 @@ over as a Unix timestamp, which ClickHouse treats as UTC.
 
 Validation is opt-in. Both validators return `{:ok, validated_options}` or
 `{:error, %ArgumentError{}}`. Check Ch's startup options before opening the
-pool. Pass the full list to `Ch.start_link/1` so DBConnection gets `:pool_size`.
+pool, then pass the validated options alongside DBConnection's `:pool_size`.
 
 ```elixir
 start_opts = [hostname: "localhost", pool_size: 2]
-ch_start_opts = Keyword.take(start_opts, Ch.start_option_keys())
+{ch_start_opts, db_start_opts} = Keyword.split(start_opts, Ch.start_option_keys())
 
-{:ok, _} = Ch.validate_start_options(ch_start_opts)
-{:ok, pool} = Ch.start_link(start_opts)
+{:ok, ch_start_opts} = Ch.validate_start_options(ch_start_opts)
+{:ok, pool} = Ch.start_link(ch_start_opts ++ db_start_opts)
 ```
 
-Validate query options before running the query. Pass the full list here too, so
-DBConnection gets the timeout.
+Do the same for a query. Pass the validated Ch options together with
+DBConnection's `:timeout`.
 
 ```elixir
 query_opts = [settings: [max_threads: 2], timeout: to_timeout(second: 5)]
-ch_query_opts = Keyword.take(query_opts, Ch.query_option_keys())
+{ch_query_opts, db_query_opts} = Keyword.split(query_opts, Ch.query_option_keys())
 
-{:ok, _} = Ch.validate_query_options(ch_query_opts)
-{:ok, %Ch.Result{rows: [[1]]}} = Ch.query(pool, "SELECT 1", [], query_opts)
+{:ok, ch_query_opts} = Ch.validate_query_options(ch_query_opts)
+
+{:ok, %Ch.Result{rows: [[1]]}} =
+  Ch.query(pool, "SELECT 1", [], ch_query_opts ++ db_query_opts)
 ```
 
 ### Select rows in a custom format

@@ -91,21 +91,20 @@
 
 - Opt in to validation with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. https://github.com/plausible/ch/pull/481 https://github.com/plausible/ch/pull/499
 
-  Validate the Ch keys in each list, then pass the full options to the pool and query.
+  Pass the validated Ch options together with the DBConnection options.
 
   ```elixir
-  start_opts = [hostname: "localhost", database: "default", pool_size: 5]
-  query_opts = [settings: [max_threads: 2], timeout: to_timeout(second: 5)]
-  sql = "SELECT name FROM system.tables WHERE database = currentDatabase()"
+  {ch_opts, db_opts} =
+    Keyword.split([hostname: "localhost", pool_size: 2], Ch.start_option_keys())
 
-  ch_start_opts = Keyword.take(start_opts, Ch.start_option_keys())
-  ch_query_opts = Keyword.take(query_opts, Ch.query_option_keys())
+  {:ok, ch_opts} = Ch.validate_start_options(ch_opts)
+  {:ok, pool} = Ch.start_link(ch_opts ++ db_opts)
 
-  with {:ok, _} <- Ch.validate_start_options(ch_start_opts),
-       {:ok, _} <- Ch.validate_query_options(ch_query_opts),
-       {:ok, pool} <- Ch.start_link(start_opts) do
-    Ch.query(pool, sql, [], query_opts)
-  end
+  {ch_opts, db_opts} =
+    Keyword.split([decode: true, timeout: to_timeout(second: 5)], Ch.query_option_keys())
+
+  {:ok, ch_opts} = Ch.validate_query_options(ch_opts)
+  Ch.query(pool, "SELECT 1", [], ch_opts ++ db_opts)
   ```
 
 ## 0.9.4 (2026-12-02)
