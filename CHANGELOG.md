@@ -25,11 +25,15 @@
   ```elixir
   # before
   DBConnection.run(pool, fn conn ->
-    Ch.query!(conn, "SELECT 1", [], timeout: 5_000)
+    Ch.query!(conn, "SELECT 1", [], timeout: to_timeout(second: 5))
   end)
 
   # after
-  DBConnection.run(pool, fn conn -> Ch.query!(conn, "SELECT 1") end, timeout: 5_000)
+  DBConnection.run(
+    pool,
+    fn conn -> Ch.query!(conn, "SELECT 1") end,
+    timeout: to_timeout(second: 5)
+  )
   ```
 
 - Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. [#490](https://github.com/plausible/ch/pull/490)
