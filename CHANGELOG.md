@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Ch now requires Elixir 1.18 or later and uses its built-in JSON codec.
-  If you use `Jason.Encoder` for custom structs in JSON columns, migrate those implementations to `JSON.Encoder`.
+  If you use `Jason.Encoder` for custom structs in JSON columns, migrate those implementations to `JSON.Encoder`. [#497](https://github.com/plausible/ch/pull/497)
 - Read the ClickHouse query ID from an error response with `Ch.Error.query_id/1`. [#488](https://github.com/plausible/ch/pull/488)
 - Query and stream I/O now use DBConnection's checkout deadline. [#485](https://github.com/plausible/ch/pull/485)
 - Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. [#490](https://github.com/plausible/ch/pull/490)
