@@ -83,13 +83,36 @@ defmodule Ch.OptionsTest do
     end
   end
 
-  test "redacts invalid credentials and header values in error messages" do
-    for {key, value} <- [password: ["sensitive"], headers: [{:authorization, "sensitive"}]] do
+  test "returns validation errors for improper option lists" do
+    settings = [{:max_threads, 1} | :bad]
+
+    for validate <- [&Ch.validate_start_options/1, &Ch.validate_query_options/1] do
+      assert {:error, %ArgumentError{message: message}} = validate.(settings: settings)
+      assert message =~ ":settings option: expected a proper list"
+    end
+
+    for {key, value} <- [types: [:u8 | :bad], names: ["value" | :bad]] do
       assert {:error, %ArgumentError{message: message}} =
+               Ch.validate_query_options([{key, value}])
+
+      assert message =~ "#{inspect(key)} option: expected a proper list"
+    end
+  end
+
+  test "redacts credentials in validation messages and inspected errors" do
+    auth_header = {"authorization", "sensitive"}
+
+    for {key, value} <- [
+          password: ["sensitive"],
+          headers: [auth_header, {:accept, "text/plain"}],
+          headers: [auth_header | :bad]
+        ] do
+      assert {:error, %ArgumentError{message: message} = error} =
                Ch.validate_query_options([{key, value}])
 
       assert message =~ inspect(key)
       refute message =~ "sensitive"
+      refute inspect(error) =~ "sensitive"
     end
   end
 
