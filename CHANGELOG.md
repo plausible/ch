@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Read the ClickHouse query ID from an error response with `Ch.Error.query_id/1`. [#488](https://github.com/plausible/ch/pull/488)
+- Read the ClickHouse query ID from an error response with `Ch.Error.query_id/1`. https://github.com/plausible/ch/pull/488
 
   ```elixir
   {:error, %Ch.Error{} = error} = Ch.query(pool, "SELECT missing_column")
@@ -17,7 +17,7 @@
   Ch.Error.query_id(error)
   ```
 
-- Query and stream I/O now use DBConnection's checkout deadline. [#485](https://github.com/plausible/ch/pull/485)
+- Query and stream I/O now use DBConnection's checkout deadline. https://github.com/plausible/ch/pull/485
 
   When you check out a connection explicitly, set the timeout on the checkout.
   Queries and streams on that connection share its budget.
@@ -36,7 +36,7 @@
   )
   ```
 
-- Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. [#490](https://github.com/plausible/ch/pull/490)
+- Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. https://github.com/plausible/ch/pull/490
 
   ```elixir
   sql = "INSERT INTO events(id) FORMAT RowBinary"
@@ -56,7 +56,7 @@
   end)
   ```
 
-- Append preencoded insert data to the SQL statement as iodata. Ch has removed the `:encode` option and support for passing raw insert payloads as query parameters. [#491](https://github.com/plausible/ch/pull/491)
+- Append preencoded insert data to the SQL statement as iodata. Ch has removed the `:encode` option and support for passing raw insert payloads as query parameters. https://github.com/plausible/ch/pull/491
 
   ```elixir
   sql = "INSERT INTO events(id) FORMAT RowBinary"
@@ -69,7 +69,7 @@
   Ch.query!(pool, [sql, ?\n, data])
   ```
 
-- `RowBinaryWithNamesAndTypes` inserts now preserve `JSON(...)` type options in the header. [#308](https://github.com/plausible/ch/issues/308)
+- `RowBinaryWithNamesAndTypes` inserts now preserve `JSON(...)` type options in the header. https://github.com/plausible/ch/issues/308
 
   To send a header for a configured JSON column, use the exact type name from
   `DESCRIBE TABLE`.
@@ -89,7 +89,7 @@
   )
   ```
 
-- Validate Ch options explicitly with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. Both return `{:ok, validated_options}` or `{:error, %ArgumentError{}}`. Use `Ch.start_option_keys/0` and `Ch.query_option_keys/0` to filter mixed option lists. [#481](https://github.com/plausible/ch/pull/481), [#499](https://github.com/plausible/ch/pull/499)
+- Validate Ch options explicitly with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. Both return `{:ok, validated_options}` or `{:error, %ArgumentError{}}`. Use `Ch.start_option_keys/0` and `Ch.query_option_keys/0` to filter mixed option lists. https://github.com/plausible/ch/pull/481 https://github.com/plausible/ch/pull/499
 
   To catch misspelled keys, pass a list of Ch options directly to the validator.
 
