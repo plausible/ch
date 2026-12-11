@@ -19,9 +19,9 @@ jobs:
     strategy:
       matrix:
         include:
-          # some old elixir/erlang and pre-JSON ClickHouse versions
+          # the minimum Elixir version and a pre-JSON ClickHouse version
           # https://github.com/plausible/ch/issues/273
-          - elixir: 1.15
+          - elixir: 1.18
             otp: 25
             clickhouse: 24.5.4.49
 

@@ -8,7 +8,7 @@ defmodule Ch.MixProject do
     [
       app: :ch,
       version: @version,
-      elixir: "~> 1.15",
+      elixir: "~> 1.18",
       elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
       name: "Ch",
@@ -39,7 +39,6 @@ defmodule Ch.MixProject do
       {:mint, "~> 1.11"},
       {:db_connection, "~> 2.10.1"},
       {:nimble_options, "~> 1.2"},
-      {:jason, "~> 1.0"},
       {:decimal, "~> 3.0"},
       {:ecto, "~> 3.15.0", optional: true},
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},

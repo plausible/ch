@@ -235,7 +235,7 @@ defimpl DBConnection.Query, for: Ch.Query do
 
     num_rows =
       if summary = get_header(headers, "x-clickhouse-summary") do
-        summary = Jason.decode!(summary)
+        summary = JSON.decode!(summary)
 
         if written_rows = Map.get(summary, "written_rows") do
           String.to_integer(written_rows)
