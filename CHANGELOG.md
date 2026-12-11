@@ -2,12 +2,117 @@
 
 ## Unreleased
 
-- Read the ClickHouse query ID from an error response with `Ch.Error.query_id/1`. [#488](https://github.com/plausible/ch/pull/488)
-- Query and stream I/O now use DBConnection's checkout deadline. [#485](https://github.com/plausible/ch/pull/485)
-- Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. [#490](https://github.com/plausible/ch/pull/490)
-- Append preencoded insert data to the SQL statement as iodata. Ch has removed the `:encode` option and support for passing raw insert payloads as query parameters. [#491](https://github.com/plausible/ch/pull/491)
-- `RowBinaryWithNamesAndTypes` inserts now preserve `JSON(...)` type options in the header. [#308](https://github.com/plausible/ch/issues/308)
-- Validate Ch options explicitly with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. Both return `{:ok, validated_options}` or `{:error, %ArgumentError{}}`. Use `Ch.start_option_keys/0` and `Ch.query_option_keys/0` to filter mixed option lists. [#481](https://github.com/plausible/ch/pull/481)
+- Read the ClickHouse query ID from an error response with `Ch.Error.query_id/1`. https://github.com/plausible/ch/pull/488
+
+  ```elixir
+  {:error, %Ch.Error{} = error} = Ch.query(pool, "SELECT missing_column")
+
+  # before, you had to read the header manually
+  case List.keyfind(error.headers || [], "x-clickhouse-query-id", 0) do
+    {_, id} -> id
+    nil -> nil
+  end
+
+  # after
+  Ch.Error.query_id(error)
+  ```
+
+- Query and stream I/O now use DBConnection's checkout deadline. https://github.com/plausible/ch/pull/485
+
+  When you check out a connection explicitly, set the timeout on the checkout.
+  Queries and streams on that connection share its budget. https://github.com/plausible/ecto_ch/issues/266
+
+  ```elixir
+  # before, the receive timeout was set per query
+  DBConnection.run(pool, fn conn ->
+    Ch.query!(conn, "SELECT 1", [], timeout: to_timeout(second: 5))
+  end)
+
+  # after
+  DBConnection.run(
+    pool,
+    fn conn -> Ch.query!(conn, "SELECT 1") end,
+    timeout: to_timeout(second: 5)
+  )
+  ```
+
+- Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. https://github.com/plausible/ch/pull/490
+
+  ```elixir
+  sql = "INSERT INTO events(id) FORMAT RowBinary"
+
+  chunks =
+    1..1_000
+    |> Stream.map(&[&1])
+    |> Stream.chunk_every(100)
+    |> Stream.map(&Ch.RowBinary.encode_rows(&1, ["UInt64"]))
+
+  # before, you could pass the lazy stream as the insert payload
+  Ch.query!(pool, sql, chunks, encode: false)
+
+  # after
+  DBConnection.run(pool, fn conn ->
+    Enum.into(chunks, Ch.stream(conn, [sql, ?\n]))
+  end)
+  ```
+
+- Append preencoded insert data to the SQL statement as iodata. Ch has removed the `:encode` option and support for passing raw insert payloads as query parameters. https://github.com/plausible/ch/pull/491
+
+  ```elixir
+  sql = "INSERT INTO events(id) FORMAT RowBinary"
+  data = Ch.RowBinary.encode_rows([[1], [2]], ["UInt64"])
+
+  # before, you could pass the encoded data in the parameters argument
+  Ch.query!(pool, sql, data, encode: false)
+
+  # after
+  Ch.query!(pool, [sql, ?\n, data])
+  ```
+
+- `RowBinaryWithNamesAndTypes` inserts now preserve `JSON(...)` type options in the header. https://github.com/plausible/ch/issues/308
+
+  To send a header for a configured JSON column, use the exact type name from
+  `DESCRIBE TABLE`.
+
+  ```elixir
+  rows = [[%{"event" => "signup"}]]
+  json_type = Ch.Types.decode("JSON(max_dynamic_paths=16)")
+
+  Ch.query!(pool, "INSERT INTO events(payload) FORMAT RowBinaryWithNamesAndTypes", rows,
+    names: ["payload"],
+    types: [json_type]
+  )
+  ```
+
+- Opt in to validation with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. https://github.com/plausible/ch/pull/481 https://github.com/plausible/ch/pull/499
+
+  Check Ch's options, then pass them through with the DBConnection and extra options.
+
+  ```elixir
+  start_opts = [hostname: "localhost", pool_size: 2]
+  {ch_opts, rest} = Keyword.split(start_opts, Ch.start_option_keys())
+  {db_opts, other_opts} = Keyword.split(rest, DBConnection.available_start_options())
+
+  # NOTE: valid keys such as :debug and :spawn_opt can land here.
+  if other_opts != [] do
+    IO.warn("Startup option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
+  end
+
+  {:ok, ch_opts} = Ch.validate_start_options(ch_opts)
+  {:ok, pool} = Ch.start_link(ch_opts ++ db_opts ++ other_opts)
+
+  query_opts = [decode: true, timeout: to_timeout(second: 5)]
+  {ch_opts, rest} = Keyword.split(query_opts, Ch.query_option_keys())
+  {db_opts, other_opts} = Keyword.split(rest, DBConnection.available_connection_options())
+
+  # Valid checkout keys such as :caller can land here.
+  if other_opts != [] do
+    IO.warn("Query option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
+  end
+
+  {:ok, ch_opts} = Ch.validate_query_options(ch_opts)
+  Ch.query(pool, "SELECT 1", [], ch_opts ++ db_opts ++ other_opts)
+  ```
 
 ## 0.9.4 (2026-12-02)
 

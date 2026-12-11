@@ -67,6 +67,46 @@ Ch sends a `%NaiveDateTime{}` parameter as text. ClickHouse interprets it in the
 column's timezone or falls back to the server's timezone. A `%DateTime{}` goes
 over as a Unix timestamp, which ClickHouse treats as UTC.
 
+### Validate options
+
+Validation is opt-in. Both validators return `{:ok, validated_options}` or
+`{:error, %ArgumentError{}}`. Check Ch's startup options before opening the
+pool. You can warn about keys outside the two helpers and still pass them
+through to the pool.
+
+```elixir
+start_opts = [hostname: "localhost", pool_size: 2]
+{ch_opts, rest} = Keyword.split(start_opts, Ch.start_option_keys())
+{db_opts, other_opts} = Keyword.split(rest, DBConnection.available_start_options())
+
+# Valid keys such as :debug, :spawn_opt, :max_lifetime, and :shutdown can land here.
+if other_opts != [] do
+  IO.warn("Startup option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
+end
+
+{:ok, ch_opts} = Ch.validate_start_options(ch_opts)
+{:ok, pool} = Ch.start_link(ch_opts ++ db_opts ++ other_opts)
+```
+
+Do the same before running a query. Keep DBConnection's `:timeout` and any
+pool-specific options in the list you pass to Ch.
+
+```elixir
+query_opts = [settings: [max_threads: 2], timeout: to_timeout(second: 5)]
+{ch_opts, rest} = Keyword.split(query_opts, Ch.query_option_keys())
+{db_opts, other_opts} = Keyword.split(rest, DBConnection.available_connection_options())
+
+# Valid keys such as :caller and :checkout_retries can land here.
+if other_opts != [] do
+  IO.warn("Query option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
+end
+
+{:ok, ch_opts} = Ch.validate_query_options(ch_opts)
+
+{:ok, %Ch.Result{rows: [[1]]}} =
+  Ch.query(pool, "SELECT 1", [], ch_opts ++ db_opts ++ other_opts)
+```
+
 ### Select rows in a custom format
 
 Choose the response format with `:format`. With `JSONCompact`, Ch puts the JSON
