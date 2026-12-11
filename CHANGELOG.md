@@ -86,20 +86,34 @@
 
 - Opt in to validation with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. https://github.com/plausible/ch/pull/481 https://github.com/plausible/ch/pull/499
 
-  Pass the validated Ch options together with the DBConnection options.
+  Check Ch's options, then pass them through with the DBConnection and extra options.
 
   ```elixir
-  {ch_opts, db_opts} =
+  {ch_opts, rest} =
     Keyword.split([hostname: "localhost", pool_size: 2], Ch.start_option_keys())
 
-  {:ok, ch_opts} = Ch.validate_start_options(ch_opts)
-  {:ok, pool} = Ch.start_link(ch_opts ++ db_opts)
+  {db_opts, other_opts} = Keyword.split(rest, DBConnection.available_start_options())
 
-  {ch_opts, db_opts} =
+  # Valid keys such as :debug and :spawn_opt can land here.
+  if other_opts != [] do
+    IO.warn("Startup option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
+  end
+
+  {:ok, ch_opts} = Ch.validate_start_options(ch_opts)
+  {:ok, pool} = Ch.start_link(ch_opts ++ db_opts ++ other_opts)
+
+  {ch_opts, rest} =
     Keyword.split([decode: true, timeout: to_timeout(second: 5)], Ch.query_option_keys())
 
+  {db_opts, other_opts} = Keyword.split(rest, DBConnection.available_connection_options())
+
+  # Valid checkout keys such as :caller can land here.
+  if other_opts != [] do
+    IO.warn("Query option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
+  end
+
   {:ok, ch_opts} = Ch.validate_query_options(ch_opts)
-  Ch.query(pool, "SELECT 1", [], ch_opts ++ db_opts)
+  Ch.query(pool, "SELECT 1", [], ch_opts ++ db_opts ++ other_opts)
   ```
 
 ## 0.9.4 (2026-12-02)

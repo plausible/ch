@@ -71,27 +71,40 @@ over as a Unix timestamp, which ClickHouse treats as UTC.
 
 Validation is opt-in. Both validators return `{:ok, validated_options}` or
 `{:error, %ArgumentError{}}`. Check Ch's startup options before opening the
-pool, then pass the validated options alongside DBConnection's `:pool_size`.
+pool. You can warn about keys outside the two helpers and still pass them
+through to the pool.
 
 ```elixir
 start_opts = [hostname: "localhost", pool_size: 2]
-{ch_start_opts, db_start_opts} = Keyword.split(start_opts, Ch.start_option_keys())
+{ch_opts, rest} = Keyword.split(start_opts, Ch.start_option_keys())
+{db_opts, other_opts} = Keyword.split(rest, DBConnection.available_start_options())
 
-{:ok, ch_start_opts} = Ch.validate_start_options(ch_start_opts)
-{:ok, pool} = Ch.start_link(ch_start_opts ++ db_start_opts)
+# Valid keys such as :debug, :spawn_opt, :max_lifetime, and :shutdown can land here.
+if other_opts != [] do
+  IO.warn("Startup option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
+end
+
+{:ok, ch_opts} = Ch.validate_start_options(ch_opts)
+{:ok, pool} = Ch.start_link(ch_opts ++ db_opts ++ other_opts)
 ```
 
-Do the same for a query. Pass the validated Ch options together with
-DBConnection's `:timeout`.
+Do the same before running a query. Keep DBConnection's `:timeout` and any
+pool-specific options in the list you pass to Ch.
 
 ```elixir
 query_opts = [settings: [max_threads: 2], timeout: to_timeout(second: 5)]
-{ch_query_opts, db_query_opts} = Keyword.split(query_opts, Ch.query_option_keys())
+{ch_opts, rest} = Keyword.split(query_opts, Ch.query_option_keys())
+{db_opts, other_opts} = Keyword.split(rest, DBConnection.available_connection_options())
 
-{:ok, ch_query_opts} = Ch.validate_query_options(ch_query_opts)
+# Valid keys such as :caller and :checkout_retries can land here.
+if other_opts != [] do
+  IO.warn("Query option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
+end
+
+{:ok, ch_opts} = Ch.validate_query_options(ch_opts)
 
 {:ok, %Ch.Result{rows: [[1]]}} =
-  Ch.query(pool, "SELECT 1", [], ch_query_opts ++ db_query_opts)
+  Ch.query(pool, "SELECT 1", [], ch_opts ++ db_opts ++ other_opts)
 ```
 
 ### Select rows in a custom format
