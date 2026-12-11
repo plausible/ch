@@ -10,11 +10,11 @@ defmodule Ch.Error do
     * `:code` - The numeric ClickHouse error code from the response header, if available
     * `:message` - The HTTP response body
     * `:status` - The HTTP response status
-    * `:headers` - The HTTP response headers with lowercase names, or `[]` if the response has no headers
+    * `:headers` - The HTTP response headers with lowercase names
   """
   @type t :: %__MODULE__{
           code: non_neg_integer | nil,
-          message: binary(),
+          message: String.t(),
           status: Mint.Types.status(),
           headers: Mint.Types.headers()
         }

@@ -341,9 +341,15 @@ defmodule Ch.FaultsTest do
     end
 
     test "preserves a complete HTTP error response with no headers", ctx do
-      {conn, mint} = connect_through_proxy(ctx)
-      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], ctx.query_options) end)
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, idle_interval: 60_000})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
 
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], query_options) end)
       _request = intercept_packets(mint)
       :ok = :gen_tcp.send(mint, "HTTP/1.0 503 Service Unavailable\r\n\r\nService unavailable")
       :ok = :gen_tcp.shutdown(mint, :write)
@@ -355,9 +361,15 @@ defmodule Ch.FaultsTest do
 
     @tag capture_log: true
     test "returns a Mint error for a malformed status line", ctx do
-      {conn, mint} = connect_through_proxy(ctx)
-      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], ctx.query_options) end)
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, idle_interval: 60_000})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
 
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], query_options) end)
       _request = intercept_packets(mint)
       :ok = :gen_tcp.send(mint, "HTTP/1.1 XXX Bad Status\r\n\r\n")
 
@@ -367,9 +379,15 @@ defmodule Ch.FaultsTest do
     @tag capture_log: true
     test "returns a Mint error when an HTTP error response ends before its body is complete",
          ctx do
-      {conn, mint} = connect_through_proxy(ctx)
-      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], ctx.query_options) end)
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, idle_interval: 60_000})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
 
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], query_options) end)
       _request = intercept_packets(mint)
 
       :ok =
@@ -706,14 +724,6 @@ defmodule Ch.FaultsTest do
       assert {"x-clickhouse-query-id", query_id} in headers
       assert is_binary(query_id) and query_id != ""
     end
-  end
-
-  defp connect_through_proxy(ctx) do
-    conn = start_supervised!({Ch, port: ctx.port, idle_interval: 60_000})
-    {:ok, mint} = :gen_tcp.accept(ctx.listen, 5_000)
-    :ok = :gen_tcp.send(ctx.clickhouse, intercept_packets(mint))
-    :ok = :gen_tcp.send(mint, intercept_packets(ctx.clickhouse))
-    {conn, mint}
   end
 
   defp assert_lost_acknowledgement(ctx, insert) do
