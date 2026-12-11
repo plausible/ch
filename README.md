@@ -16,7 +16,7 @@ Add `:ch` to your Mix dependencies.
 ```elixir
 defp deps do
   [
-    {:ch, "~> 0.9.0"}
+    {:ch, "~> 0.10.0"}
   ]
 end
 ```

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0 (2026-12-11)
+
 - Read the ClickHouse query ID from an error response with `Ch.Error.query_id/1`. https://github.com/plausible/ch/pull/488
 
   ```elixir
