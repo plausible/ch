@@ -1,5 +1,5 @@
 defmodule Ch.Query do
-  @moduledoc "Holds a SQL statement and the options Ch uses to send it and decode the response."
+  @moduledoc "Holds an SQL statement and the options Ch uses to send it and decode the response."
   defstruct [:statement, :command, :decode, :multipart]
 
   @typedoc """
