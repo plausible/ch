@@ -193,7 +193,8 @@ defmodule Ch.FaultsTest do
           assert Port.info(mint2)
         end)
 
-      assert log =~ "failed to connect: ** (Ch.Error) unexpected result for 'select 1, version()'"
+      assert log =~
+               "failed to connect: ** (RuntimeError) unexpected result for 'select 1, version()'"
     end
   end
 
@@ -337,6 +338,67 @@ defmodule Ch.FaultsTest do
       assert Ch.Error.query_id(error) == nil
       assert {"retry-after", "30"} in headers
       assert {"x-proxy-id", "test-proxy"} in headers
+    end
+
+    test "preserves a complete HTTP error response with no headers", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, idle_interval: 60_000})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], query_options) end)
+      _request = intercept_packets(mint)
+      :ok = :gen_tcp.send(mint, "HTTP/1.0 503 Service Unavailable\r\n\r\nService unavailable")
+      :ok = :gen_tcp.shutdown(mint, :write)
+
+      assert {:error,
+              %Ch.Error{status: 503, headers: [], code: nil, message: "Service unavailable"}} =
+               Task.await(query)
+    end
+
+    @tag capture_log: true
+    test "returns a Mint error for a malformed status line", ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, idle_interval: 60_000})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], query_options) end)
+      _request = intercept_packets(mint)
+      :ok = :gen_tcp.send(mint, "HTTP/1.1 XXX Bad Status\r\n\r\n")
+
+      assert {:error, %Mint.HTTPError{reason: :invalid_status_line}} = Task.await(query)
+    end
+
+    @tag capture_log: true
+    test "returns a Mint error when an HTTP error response ends before its body is complete",
+         ctx do
+      %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
+      conn = start_supervised!({Ch, port: port, idle_interval: 60_000})
+      {:ok, mint} = :gen_tcp.accept(listen, 5_000)
+
+      # handshake
+      :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
+      :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
+
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], query_options) end)
+      _request = intercept_packets(mint)
+
+      :ok =
+        :gen_tcp.send(
+          mint,
+          "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\n\r\nService"
+        )
+
+      :ok = :gen_tcp.shutdown(mint, :write)
+
+      assert {:error, %Mint.TransportError{reason: :closed}} = Task.await(query)
     end
 
     test "returns a query error when the checkout times out during a response", %{

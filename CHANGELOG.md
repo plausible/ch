@@ -8,6 +8,7 @@
 - Append preencoded insert data to the SQL statement as iodata. Ch has removed the `:encode` option and support for passing raw insert payloads as query parameters. [#491](https://github.com/plausible/ch/pull/491)
 - `RowBinaryWithNamesAndTypes` inserts now preserve `JSON(...)` type options in the header. [#308](https://github.com/plausible/ch/issues/308)
 - Ch validates startup and query options. Invalid Ch options raise `ArgumentError`. [#481](https://github.com/plausible/ch/pull/481)
+- Reserve `Ch.Error` for HTTP error responses and use `RuntimeError` for the client failures it previously represented. [#496](https://github.com/plausible/ch/pull/496)
 
 ## 0.9.4 (2026-12-02)
 

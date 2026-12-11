@@ -1651,24 +1651,32 @@ defmodule Ch.ConnectionTest do
     test "disconnects on early halt", ctx do
       logs =
         ExUnit.CaptureLog.capture_log(fn ->
-          Ch.run(ctx.conn, fn conn ->
-            conn |> Ch.stream("select number from system.numbers") |> Enum.take(1)
-          end)
+          assert [%Ch.Result{}] =
+                   Ch.run(ctx.conn, fn conn ->
+                     conn |> Ch.stream("select number from system.numbers") |> Enum.take(1)
+                   end)
 
           assert parameterize_query!(ctx, "select 1 + 1").rows == [[2]]
         end)
 
       assert logs =~
-               "disconnected: ** (Ch.Error) stopping stream before receiving full response by closing connection"
+               "disconnected: ** (RuntimeError) stopping stream before receiving full response by closing connection"
     end
   end
 
-  describe "prepare" do
-    test "no-op", ctx do
+  describe "prepared statements" do
+    test "rejects prepare and close while keeping the connection usable", ctx do
       query = Ch.Query.build("select 1 + 1")
 
-      assert {:error, %Ch.Error{message: "prepared statements are not supported"}} =
-               DBConnection.prepare(ctx.conn, query)
+      DBConnection.run(ctx.conn, fn conn ->
+        assert {:error, %RuntimeError{message: "prepared statements are not supported"}} =
+                 DBConnection.prepare(conn, query)
+
+        assert {:error, %RuntimeError{message: "prepared statements are not supported"}} =
+                 DBConnection.close(conn, query)
+
+        assert %Ch.Result{rows: [[2]]} = parameterize_query!(%{ctx | conn: conn}, "select 1 + 1")
+      end)
     end
   end
 

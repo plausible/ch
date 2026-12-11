@@ -3,8 +3,8 @@ defmodule Ch.ErrorTest do
 
   alias Ch.Error
 
-  test "returns no query ID for a client error" do
-    error = Error.exception("prepared statements are not supported")
+  test "returns no query ID for a manually constructed exception" do
+    error = Error.exception("manually constructed")
 
     assert Error.query_id(error) == nil
   end

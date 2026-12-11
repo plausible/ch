@@ -1,5 +1,5 @@
 defmodule Ch.Error do
-  @moduledoc "Represents an HTTP failure or a client error."
+  @moduledoc "An HTTP error response from the configured ClickHouse endpoint or an intermediary."
   defexception [:code, :message, :status, :headers]
 
   @typedoc """
@@ -8,15 +8,15 @@ defmodule Ch.Error do
   ## Fields
 
     * `:code` - The numeric ClickHouse error code from the response header, if available.
-    * `:message` - The HTTP response body or the client error message.
-    * `:status` - The HTTP response status, or `nil` for client errors.
-    * `:headers` - The HTTP response headers with lowercase names, or `nil` for client errors.
+    * `:message` - The HTTP response body.
+    * `:status` - The HTTP response status.
+    * `:headers` - The HTTP response headers with lowercase names.
   """
   @type t :: %__MODULE__{
           code: non_neg_integer | nil,
           message: String.t(),
-          status: Mint.Types.status() | nil,
-          headers: Mint.Types.headers() | nil
+          status: Mint.Types.status(),
+          headers: Mint.Types.headers()
         }
 
   @doc """
@@ -32,7 +32,7 @@ defmodule Ch.Error do
 
   @doc false
   @spec new(Mint.Types.status(), Mint.Types.headers(), iodata) :: t
-  def new(status, headers, data) do
+  def new(status, headers, data) when is_integer(status) and is_list(headers) do
     %__MODULE__{
       status: status,
       headers: headers,
