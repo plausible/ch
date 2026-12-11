@@ -2,6 +2,8 @@ defmodule Ch.OptionsTest do
   use ExUnit.Case, async: true
   alias NimbleOptions.ValidationError
 
+  doctest Ch
+
   test "startup validator rejects malformed Ch options" do
     opts = [
       port: "8123",

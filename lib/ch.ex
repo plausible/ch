@@ -211,7 +211,10 @@ defmodule Ch do
   `Keyword.take/2` with `start_option_keys/0`. Pass the full list to
   `start_link/1` or `child_spec/1`.
 
-      Ch.validate_start_options(Keyword.take(opts, Ch.start_option_keys()))
+      iex> ch_opts = Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
+      [hostname: "localhost"]
+      iex> Ch.validate_start_options(ch_opts)
+      {:ok, [hostname: "localhost"]}
   """
   @spec validate_start_options(Keyword.t()) ::
           {:ok, [start_option()]} | {:error, NimbleOptions.ValidationError.t()}
@@ -221,11 +224,19 @@ defmodule Ch do
 
   @doc """
   Returns the `NimbleOptions` schema for Ch startup options.
+
+      iex> NimbleOptions.validate([hostname: "localhost"], Ch.start_options_schema())
+      {:ok, [hostname: "localhost"]}
   """
   @spec start_options_schema :: NimbleOptions.t()
   def start_options_schema, do: @start_schema
 
-  @doc "Returns the keys in the Ch startup options schema."
+  @doc """
+  Returns the keys in the Ch startup options schema.
+
+      iex> Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
+      [hostname: "localhost"]
+  """
   @spec start_option_keys :: [atom()]
   def start_option_keys, do: @start_option_keys
 
@@ -238,7 +249,10 @@ defmodule Ch do
   keys returned by `query_option_keys/0`. Pass the full list when running the
   query or stream.
 
-      Ch.validate_query_options(Keyword.take(opts, Ch.query_option_keys()))
+      iex> ch_opts = Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
+      [decode: false]
+      iex> Ch.validate_query_options(ch_opts)
+      {:ok, [decode: false]}
   """
   @spec validate_query_options(Keyword.t()) ::
           {:ok, [query_option()]} | {:error, NimbleOptions.ValidationError.t()}
@@ -248,11 +262,19 @@ defmodule Ch do
 
   @doc """
   Returns the `NimbleOptions` schema for Ch query and stream options.
+
+      iex> NimbleOptions.validate([decode: false], Ch.query_options_schema())
+      {:ok, [decode: false]}
   """
   @spec query_options_schema :: NimbleOptions.t()
   def query_options_schema, do: @query_schema
 
-  @doc "Returns the keys in the Ch query and stream options schema."
+  @doc """
+  Returns the keys in the Ch query and stream options schema.
+
+      iex> Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
+      [decode: false]
+  """
   @spec query_option_keys :: [atom()]
   def query_option_keys, do: @query_option_keys
 
