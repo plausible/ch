@@ -1,16 +1,14 @@
 defmodule Ch.Query do
-  @moduledoc "Query struct wrapping the SQL statement."
+  @moduledoc "Holds an SQL statement and the options Ch uses to send it and decode the response."
   defstruct [:statement, :command, :decode, :multipart]
 
   @typedoc """
-  The Query struct.
-
   ## Fields
 
-    * `:statement` - The SQL statement to be executed (as `t:iodata/0`).
-    * `:command` - The detected or enforced SQL command type (e.g., `:select`, `:insert`).
-    * `:decode` - Whether to decode the response (defaults to `true`).
-    * `:multipart` - Whether to use `multipart/form-data` for the request (defaults to `false`).
+    * `:statement` - The SQL statement as `t:iodata/0`.
+    * `:command` - The SQL command type, detected by Ch or set explicitly.
+    * `:decode` - Whether to decode the response. Defaults to `true`.
+    * `:multipart` - Whether to send the request as `multipart/form-data`. Defaults to `false`.
   """
   @type t :: %__MODULE__{
           statement: iodata,
@@ -76,8 +74,8 @@ defmodule Ch.Query do
   @typedoc """
   Atom representing the type of SQL command.
 
-  Derived automatically from the start of the SQL statement (e.g., `"SELECT ..."` -> `:select`),
-  or provided explicitly via options.
+  Ch detects the command from the start of the SQL statement unless you set the
+  `:command` option. For example, `"SELECT ..."` yields `:select`.
   """
   @type command :: unquote(command_union)
 
