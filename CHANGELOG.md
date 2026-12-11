@@ -93,7 +93,7 @@
   {ch_opts, rest} = Keyword.split(start_opts, Ch.start_option_keys())
   {db_opts, other_opts} = Keyword.split(rest, DBConnection.available_start_options())
 
-  # Valid keys such as :debug and :spawn_opt can land here.
+  # NOTE: valid keys such as :debug and :spawn_opt can land here.
   if other_opts != [] do
     IO.warn("Startup option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
   end
