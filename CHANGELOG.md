@@ -76,11 +76,11 @@
 
   ```elixir
   rows = [[%{"event" => "signup"}]]
-  type = Ch.Types.decode("JSON(max_dynamic_paths=16)")
+  json_type = Ch.Types.decode("JSON(max_dynamic_paths=16)")
 
   Ch.query!(pool, "INSERT INTO events(payload) FORMAT RowBinaryWithNamesAndTypes", rows,
     names: ["payload"],
-    types: [type]
+    types: [json_type]
   )
   ```
 
