@@ -2,11 +2,6 @@ defmodule Ch do
   @moduledoc "Minimal HTTP ClickHouse client."
   alias Ch.{Connection, Query, Result}
 
-  # DBConnection.available_start_options/0 omits some options used by its pools.
-  @db_start_keys DBConnection.available_start_options() ++
-                   ~w(debug max_lifetime shutdown spawn_opt)a
-  @ownership_keys ~w(label ownership_log ownership_mode ownership_timeout post_checkout pre_checkin)a
-
   @common_options [
     database: [
       type: :string,
@@ -74,6 +69,7 @@ defmodule Ch do
 
   @start_options @common_options ++ start_options
   @start_schema NimbleOptions.new!(@start_options)
+  @start_option_keys Keyword.keys(@start_schema.schema)
 
   query_options = [
     command: [
@@ -111,9 +107,8 @@ defmodule Ch do
     ]
   ]
 
-  # DBConnection also uses these options when checking out a connection.
-  @db_query_keys DBConnection.available_connection_options() ++ ~w(pool caller checkout_retries)a
   @query_schema NimbleOptions.new!(@common_options ++ query_options)
+  @query_option_keys Keyword.keys(@query_schema.schema)
 
   @typedoc "Options shared by `start_link/1` and `query/4`."
   @type common_option :: unquote(NimbleOptions.option_typespec(@common_options))
@@ -130,26 +125,23 @@ defmodule Ch do
 
   #{NimbleOptions.docs(@start_schema)}
 
-  You can also pass `t:DBConnection.start_option/0` options. If you supply a
-  `:configure` callback, validate the startup options in that callback.
+  You can also pass `t:DBConnection.start_option/0` options. Use
+  `validate_start_options/1` to check Ch options before starting the pool.
   """
   @doc since: "0.1.0"
   @spec start_link([start_option]) :: GenServer.on_start()
   def start_link(opts \\ []) do
-    validate_start_options!(opts)
     DBConnection.start_link(Connection, opts)
   end
 
   @doc """
   Returns a supervisor child specification for a connection pool.
 
-  Pass the same options you would give to `start_link/1`. Ch applies the same
-  validation before returning the specification.
+  Pass the same options you would give to `start_link/1`.
   """
   @doc since: "0.1.0"
   @spec child_spec([start_option]) :: :supervisor.child_spec()
   def child_spec(opts) do
-    validate_start_options!(opts)
     DBConnection.child_spec(Connection, opts)
   end
 
@@ -166,16 +158,16 @@ defmodule Ch do
 
   @doc """
   Runs a query and returns `{:ok, %Ch.Result{}}` on success or
-  `{:error, Exception.t()}` on failure. Invalid Ch options raise `ArgumentError`.
+  `{:error, Exception.t()}` on failure.
 
-  See `t:query_option/0` for available options.
+  See `t:query_option/0` for available options. Use `validate_query_options/1`
+  to check Ch options before running the query.
   """
   @doc since: "0.1.0"
   @spec query(DBConnection.conn(), iodata, params, [query_option]) ::
           {:ok, Result.t()} | {:error, Exception.t()}
         when params: map | [term] | [row :: [term]]
   def query(conn, statement, params \\ [], opts \\ []) do
-    validate_query_options!(opts)
     query = Query.build(statement, opts)
 
     with {:ok, _query, result} <- DBConnection.execute(conn, query, params, opts) do
@@ -192,7 +184,6 @@ defmodule Ch do
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()
         when params: map | [term] | [row :: [term]]
   def query!(conn, statement, params \\ [], opts \\ []) do
-    validate_query_options!(opts)
     query = Query.build(statement, opts)
     DBConnection.execute!(conn, query, params, opts)
   end
@@ -200,7 +191,6 @@ defmodule Ch do
   @doc false
   @spec stream(DBConnection.t(), iodata, map | [term], [query_option]) :: Ch.Stream.t()
   def stream(conn, statement, params \\ [], opts \\ []) do
-    validate_query_options!(opts)
     query = Query.build(statement, opts)
     %Ch.Stream{conn: conn, query: query, params: params, opts: opts}
   end
@@ -212,48 +202,76 @@ defmodule Ch do
     DBConnection.run(conn, f, opts)
   end
 
-  defp validate_start_options!(opts) do
-    unless Keyword.keyword?(opts) do
-      raise ArgumentError, "expected Ch startup options to be a keyword list"
-    end
+  @doc """
+  Validates Ch startup options.
 
-    unless opts[:configure] do
-      db_keys =
-        if opts[:pool] == DBConnection.Ownership do
-          @db_start_keys ++ @ownership_keys
-        else
-          @db_start_keys
-        end
+  Returns `{:ok, validated_options}` or `{:error, %ArgumentError{}}` with a message
+  describing the validation failure.
 
-      opts
-      |> Keyword.drop(db_keys)
-      |> validate_options!(@start_schema)
-    end
+  Pass a keyword list containing only Ch startup options. To check the Ch keys
+  in a list that also includes DBConnection or custom pool options, use
+  `Keyword.take/2` with `start_option_keys/0`. Pass the full list to
+  `start_link/1` or `child_spec/1`.
+
+      iex> ch_opts = Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
+      [hostname: "localhost"]
+      iex> Ch.validate_start_options(ch_opts)
+      {:ok, [hostname: "localhost"]}
+  """
+  @spec validate_start_options(Keyword.t()) ::
+          {:ok, [start_option]} | {:error, %ArgumentError{}}
+  def validate_start_options(opts) do
+    validate_options(opts, @start_schema)
   end
 
-  defp validate_query_options!([]), do: :ok
+  @doc """
+  Returns the option keys accepted by `validate_start_options/1`.
 
-  defp validate_query_options!(opts) do
-    unless Keyword.keyword?(opts) do
-      raise ArgumentError, "expected Ch query options to be a keyword list"
-    end
+      iex> Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
+      [hostname: "localhost"]
+  """
+  @spec start_option_keys :: [atom]
+  def start_option_keys, do: @start_option_keys
 
-    db_keys =
-      if opts[:pool] == DBConnection.Ownership do
-        [:name | @db_query_keys]
-      else
-        @db_query_keys
+  @doc """
+  Validates Ch query and stream options.
+
+  Returns `{:ok, validated_options}` or `{:error, %ArgumentError{}}` with a message
+  describing the validation failure.
+
+  Pass a keyword list containing only Ch query options. To check the Ch keys in
+  a list that also includes DBConnection options, use `Keyword.take/2` with the
+  keys returned by `query_option_keys/0`. Pass the full list when running the
+  query or stream.
+
+      iex> ch_opts = Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
+      [decode: false]
+      iex> Ch.validate_query_options(ch_opts)
+      {:ok, [decode: false]}
+  """
+  @spec validate_query_options(Keyword.t()) ::
+          {:ok, [query_option]} | {:error, %ArgumentError{}}
+  def validate_query_options(opts) do
+    validate_options(opts, @query_schema)
+  end
+
+  @doc """
+  Returns the option keys accepted by `validate_query_options/1`.
+
+      iex> Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
+      [decode: false]
+  """
+  @spec query_option_keys :: [atom]
+  def query_option_keys, do: @query_option_keys
+
+  defp validate_options(opts, schema) do
+    if Keyword.keyword?(opts) do
+      case NimbleOptions.validate(opts, schema) do
+        {:ok, validated} -> {:ok, validated}
+        {:error, error} -> {:error, ArgumentError.exception(Exception.message(error))}
       end
-
-    opts
-    |> Keyword.drop(db_keys)
-    |> validate_options!(@query_schema)
-  end
-
-  defp validate_options!(opts, schema) do
-    case NimbleOptions.validate(opts, schema) do
-      {:ok, _validated} -> :ok
-      {:error, error} -> raise ArgumentError, Exception.message(error)
+    else
+      {:error, ArgumentError.exception("expected options to be a keyword list")}
     end
   end
 
