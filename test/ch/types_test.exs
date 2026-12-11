@@ -213,12 +213,13 @@ defmodule Ch.TypesTest do
 
   describe "encode/1" do
     test "rejects empty enum mappings" do
+      # The encoder's inferred types require nonempty enum mappings.
       assert_raise ArgumentError, "Enum8 requires at least one mapping", fn ->
-        encode({:enum8, []})
+        apply(&encode/1, [{:enum8, []}])
       end
 
       assert_raise ArgumentError, "Enum16 requires at least one mapping", fn ->
-        encode({:enum16, []})
+        apply(&encode/1, [{:enum16, []}])
       end
     end
   end

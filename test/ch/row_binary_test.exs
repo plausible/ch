@@ -557,13 +557,15 @@ defmodule Ch.RowBinaryTest do
     test "for UInt8" do
       assert_raise ArgumentError, "invalid UInt8: 256", fn -> encode(:u8, 256) end
       assert_raise ArgumentError, "invalid UInt8: -1", fn -> encode(:u8, -1) end
-      assert_raise ArgumentError, "invalid UInt8: \"a\"", fn -> encode(:u8, "a") end
+
+      # Use a dynamic call to test values outside the encoder's inferred types.
+      assert_raise ArgumentError, "invalid UInt8: \"a\"", fn -> apply(&encode/2, [:u8, "a"]) end
     end
 
     test "for Int8" do
       assert_raise ArgumentError, "invalid Int8: 128", fn -> encode(:i8, 128) end
       assert_raise ArgumentError, "invalid Int8: -129", fn -> encode(:i8, -129) end
-      assert_raise ArgumentError, "invalid Int8: \"a\"", fn -> encode(:i8, "a") end
+      assert_raise ArgumentError, "invalid Int8: \"a\"", fn -> apply(&encode/2, [:i8, "a"]) end
     end
   end
 
