@@ -124,15 +124,14 @@ defmodule Ch do
           | DBConnection.start_option()
 
   @doc """
-  Start the connection pool process.
+  Starts a connection pool.
 
   ## Options
 
   #{NimbleOptions.docs(@start_schema)}
 
-  Also accepts `t:DBConnection.start_option/0`.
-
-  When you supply a `:configure` callback, the callback is responsible for validating startup options.
+  You can also pass `t:DBConnection.start_option/0` options. If you supply a
+  `:configure` callback, validate the startup options in that callback.
   """
   @doc since: "0.1.0"
   @spec start_link([start_option]) :: GenServer.on_start()
@@ -144,7 +143,8 @@ defmodule Ch do
   @doc """
   Returns a supervisor child specification for a connection pool.
 
-  Uses the same options and validation as `start_link/1`.
+  Pass the same options you would give to `start_link/1`. Ch applies the same
+  validation before returning the specification.
   """
   @doc since: "0.1.0"
   @spec child_spec([start_option]) :: :supervisor.child_spec()
@@ -165,10 +165,8 @@ defmodule Ch do
           | DBConnection.connection_option()
 
   @doc """
-  Runs a query and returns the result as `{:ok, %Ch.Result{}}` or
-  `{:error, Exception.t()}` if there was a database error.
-
-  Invalid Ch options raise `ArgumentError`.
+  Runs a query and returns `{:ok, %Ch.Result{}}` on success or
+  `{:error, Exception.t()}` on failure. Invalid Ch options raise `ArgumentError`.
 
   See `t:query_option/0` for available options.
   """
@@ -186,8 +184,9 @@ defmodule Ch do
   end
 
   @doc """
-  Runs a query and returns the result or raises `Ch.Error` if
-  there was an error. See `query/4`.
+  Runs a query and returns the result directly. If the query fails, this function
+  raises the exception that `query/4` would return, such as `Ch.Error` for a
+  ClickHouse error response.
   """
   @doc since: "0.1.0"
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()

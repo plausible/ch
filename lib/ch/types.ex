@@ -1,6 +1,6 @@
 defmodule Ch.Types do
   @moduledoc """
-  Helpers to turn ClickHouse types into Elixir terms for easier processing.
+  Converts between ClickHouse type names and their Elixir representations.
   """
 
   types =
@@ -369,11 +369,11 @@ defmodule Ch.Types do
   end
 
   @doc """
-  Decodes a ClickHouse type into an intermediary Elixir term.
+  Decodes a ClickHouse type name into an Elixir term.
 
-  For `JSON` with options, the option text is preserved for re-encoding.
-  Use the type name reported by ClickHouse (for example, from `DESCRIBE TABLE`)
-  when it will be used in a `RowBinaryWithNamesAndTypes` insert header.
+  For `JSON` with options, Ch keeps the option text for re-encoding. When
+  preparing a `RowBinaryWithNamesAndTypes` insert header, use the type name
+  as ClickHouse reports it in `DESCRIBE TABLE`.
 
       iex> decode("String")
       :string
@@ -651,7 +651,7 @@ defmodule Ch.Types do
   end
 
   @doc """
-  Encodes a type from Elixir atom / tuple to proper ClickHouse name.
+  Encodes an Elixir atom or tuple as a ClickHouse type name.
 
       iex> encode(:string)
       "String"

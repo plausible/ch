@@ -2,29 +2,29 @@
 
 ## Unreleased
 
-- Add `Ch.Error.query_id/1` to read the ClickHouse query ID from an error response. https://github.com/plausible/ch/pull/488
-- Use DBConnection's checkout deadline for query and stream I/O. https://github.com/plausible/ch/pull/485
-- Remove support for lazy insert bodies in `Ch.query/4` and `Ch.query!/4`. https://github.com/plausible/ch/pull/490
-- Remove the `:encode` option and raw INSERT payloads from query parameters. Preencoded data goes in the SQL statement. https://github.com/plausible/ch/pull/491
-- Preserve `JSON(...)` type options in `RowBinaryWithNamesAndTypes` insert headers. https://github.com/plausible/ch/issues/308
-- Validate startup and query options. https://github.com/plausible/ch/pull/481
+- Read the ClickHouse query ID from an error response with `Ch.Error.query_id/1`. [#488](https://github.com/plausible/ch/pull/488)
+- Query and stream I/O now use DBConnection's checkout deadline. [#485](https://github.com/plausible/ch/pull/485)
+- Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. [#490](https://github.com/plausible/ch/pull/490)
+- Append preencoded insert data to the SQL statement as iodata. Ch has removed the `:encode` option and support for passing raw insert payloads as query parameters. [#491](https://github.com/plausible/ch/pull/491)
+- `RowBinaryWithNamesAndTypes` inserts now preserve `JSON(...)` type options in the header. [#308](https://github.com/plausible/ch/issues/308)
+- Ch validates startup and query options. Invalid Ch options raise `ArgumentError`. [#481](https://github.com/plausible/ch/pull/481)
 
 ## 0.9.4 (2026-12-02)
 
-- Retry pooled queries only when a closed connection is detected before sending. Timeouts and connection closes while reading the response now return errors. https://github.com/plausible/ch/pull/483
-- Expose HTTP status and response headers on `Ch.Error`. https://github.com/plausible/ch/pull/477
-- Expose ClickHouse column type names in `Ch.Result.types` for decoded `RowBinaryWithNamesAndTypes` responses. https://github.com/plausible/ch/pull/476
-- Fix RowBinary encoding of empty `Dynamic` arrays, which omitted the array-length byte and made ClickHouse reject the value (`Serialization is not implemented for type Nothing`). https://github.com/plausible/ch/pull/474
-- Require Ecto 3.15 when Ecto is present. When casting a non-UTC `DateTime`, `Date` and `Date32` keep the local date, while timezone-less `DateTime` and `DateTime64` keep the local date and time. https://github.com/plausible/ch/pull/475
+- Ch retries a pooled query only if it detects a closed connection before sending the request. It returns an error if the query times out or if the connection closes while Ch is reading the response. [#483](https://github.com/plausible/ch/pull/483)
+- Read the HTTP status and response headers from `Ch.Error`. [#477](https://github.com/plausible/ch/pull/477)
+- When Ch decodes a `RowBinaryWithNamesAndTypes` response, `Ch.Result.types` holds the ClickHouse column type names. [#476](https://github.com/plausible/ch/pull/476)
+- RowBinary encoding now includes the array-length byte for empty `Dynamic` arrays. Without it, ClickHouse rejected the value with `Serialization is not implemented for type Nothing`. [#474](https://github.com/plausible/ch/pull/474)
+- If your project uses Ecto, Ch requires version 3.15. When casting a non-UTC `DateTime`, `Date` and `Date32` keep the local date. Timezone-less `DateTime` and `DateTime64` keep both the local date and time. [#475](https://github.com/plausible/ch/pull/475)
 
 ## 0.9.3 (2026-10-15)
 
-- Preserve fractional seconds when Ecto casts `Time64` values; RowBinary encoding applies the declared precision. https://github.com/plausible/ch/pull/469
-- Pad small DateTime64 query parameters https://github.com/plausible/ch/pull/440
+- Ecto casts keep fractional seconds for `Time64` values. Ch applies the declared precision when it encodes the value as RowBinary. [#469](https://github.com/plausible/ch/pull/469)
+- Pad small `DateTime64` query parameters. [#440](https://github.com/plausible/ch/pull/440)
 
 ## 0.9.2 (2026-08-17)
 
-- Fix type decoding for option-bearing `JSON(...)`, including nested forms such as `Array(JSON(...))`. This could previously make RowBinary queries fail when ClickHouse returned arrays or tuples containing JSON values. https://github.com/plausible/ch/pull/435
+- Ch now decodes `JSON(...)` type names with options, including nested forms such as `Array(JSON(...))`. The old decoder could fail when a RowBinary response contained JSON values inside arrays or tuples. [#435](https://github.com/plausible/ch/pull/435)
 
 ## 0.9.1 (2026-08-11)
 
@@ -71,8 +71,7 @@
 
 ## 0.7.1 (2026-01-15)
 
-> [!WARNING]
-> This version drops Elixir v1.14 support
+> This release drops support for **Elixir 1.14**.
 
 - fix Elixir 1.20 pin warnings https://github.com/plausible/ch/pull/293
 - fix negative integer parsing in Enum8 and Enum16 types https://github.com/plausible/ch/pull/295
@@ -83,23 +82,16 @@
 
 ## 0.6.2 (2026-01-03)
 
-- added support for `multipart/form-data` in queries: https://github.com/plausible/ch/pull/290 -- which allows bypassing URL length limits sometimes imposed by reverse proxies when sending queries with many parameters.
-  
-  ⚠️ This is currently **opt-in** per query ⚠️
-  
-  Global support for the entire connection pool is planned for a future release.
+- Queries can use `multipart/form-data` to put the SQL and parameters in the request body. This helps when a long parameter list pushes the URL past a reverse proxy's length limit. [#290](https://github.com/plausible/ch/pull/290)
 
-  **Usage**
-  
-  Pass `multipart: true` in the options list for `Ch.query/4`
+  Set `multipart: true` in the options for each `Ch.query/4` call that needs it. Pool-wide configuration was planned for a future release.
 
   ```elixir
   # Example usage
   Ch.query(pool, "SELECT {a:String}, {b:String}", %{"a" => "A", "b" => "B"}, multipart: true)
   ```
 
-  <details>
-  <summary>View raw request format reference</summary>
+  Here is the raw HTTP request for that query.
 
   ```http
   POST / HTTP/1.1
@@ -124,41 +116,31 @@
   --ChFormBoundaryZZlfchKTcd8ToWjEvn66i3lAxNJ_T9dw--
   ```
 
-  </details>
-
 ## 0.6.1 (2025-12-04)
 
 - handle disconnect during stream https://github.com/plausible/ch/pull/283
 
 ## 0.6.0 (2025-11-26)
 
-- added **automatic decoding** to `Ch.stream/4` when using `RowBinaryWithNamesAndTypes` format: https://github.com/plausible/ch/pull/277.
+- `Ch.stream/4` now decodes `RowBinaryWithNamesAndTypes` responses automatically. To keep receiving raw bytes, pass `decode: false` in the fourth argument. [#277](https://github.com/plausible/ch/pull/277)
 
-    Previously, this function returned raw bytes.
-  
-    To **restore the previous behavior** (raw bytes/no automatic decoding), pass `decode: false` in the options (**fourth** argument).
+  ```elixir
+  # Before 0.6.0, this returned raw bytes.
+  DBConnection.run(pool, fn conn ->
+    conn
+    |> Ch.stream("select number from numbers(10)")
+    |> Enum.into([])
+  end)
 
-    **Example of required change to preserve the previous behavior**
-
-    ```elixir
-    # before, no decoding by default
-    DBConnection.run(pool, fn conn ->
-      conn
-      |> Ch.stream("select number from numbers(10)")
-      |> Enum.into([])
-    end)
-
-    # after, to keep the same behaviour add `decode: false` option
-    DBConnection.run(pool, fn conn ->
-      conn
-      |> Ch.stream("select number from numbers(10)", _params = %{}, decode: false)
-      |> Enum.into([])
-    end)
+  # In 0.6.0, request raw bytes with decode: false.
+  DBConnection.run(pool, fn conn ->
+    conn
+    |> Ch.stream("select number from numbers(10)", _params = %{}, decode: false)
+    |> Enum.into([])
+  end)
   ```
 
-  Queries using other explicit formats like `CSVWithNames` are **unaffected** and can remain as they are.
-
-  **Examples of unaffected queries**
+  Streams that explicitly request another format, such as `CSVWithNames`, still return raw bytes.
 
   ```elixir
   DBConnection.run(pool, fn conn ->
