@@ -173,22 +173,9 @@ defmodule Ch.Connection do
 
   defp handle_recv_declare([{:status, _ref, status} | responses], %{step: :status} = acc) do
     case status do
-      200 ->
-        handle_recv_declare(responses, %{acc | step: :headers})
-
-      interim when interim in 100..199 and interim != 101 ->
-        handle_recv_declare(responses, %{acc | step: :interim_headers})
-
-      _other ->
-        :error
+      200 -> handle_recv_declare(responses, %{acc | step: :headers})
+      _other -> :error
     end
-  end
-
-  defp handle_recv_declare(
-         [{:headers, _ref, _headers} | responses],
-         %{step: :interim_headers} = acc
-       ) do
-    handle_recv_declare(responses, %{acc | step: :status})
   end
 
   defp handle_recv_declare([{:headers, _ref, headers} | responses], %{step: :headers} = acc) do

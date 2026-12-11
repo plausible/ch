@@ -648,28 +648,6 @@ defmodule Ch.FaultsTest do
   end
 
   describe "stream" do
-    test "streams results after informational responses", ctx do
-      {conn, mint} = connect_through_proxy(ctx)
-
-      stream =
-        Task.async(fn ->
-          DBConnection.run(conn, fn conn ->
-            conn
-            |> Ch.stream("SELECT 1", [], ctx.query_options)
-            |> Enum.to_list()
-          end)
-        end)
-
-      :ok = :gen_tcp.send(ctx.clickhouse, intercept_packets(mint))
-      response = intercept_packets(ctx.clickhouse)
-      :ok = :gen_tcp.send(mint, "HTTP/1.1 100 Continue\r\n\r\n")
-      :ok = :gen_tcp.send(mint, ["HTTP/1.1 103 Early Hints\r\nX-Interim: true\r\n\r\n", response])
-
-      results = Task.await(stream)
-      assert Enum.flat_map(results, & &1.rows) == [[1]]
-      refute Enum.any?(results, &({"x-interim", "true"} in &1.headers))
-    end
-
     test "returns the transport error when the checkout times out during declaration", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
       conn = start_supervised!({Ch, port: port})
@@ -715,7 +693,7 @@ defmodule Ch.FaultsTest do
       :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
       response = intercept_packets(clickhouse)
       response = Regex.replace(~r/^x-clickhouse-exception-code: [^\r\n]+\r\n/im, response, "")
-      :ok = :gen_tcp.send(mint, ["HTTP/1.1 100 Continue\r\n\r\n", response])
+      :ok = :gen_tcp.send(mint, response)
 
       assert %Ch.Error{
                status: 400,
