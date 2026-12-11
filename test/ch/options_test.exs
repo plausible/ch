@@ -29,10 +29,13 @@ defmodule Ch.OptionsTest do
 
   test "startup validator and schema accept Ch options" do
     opts = [hostname: "localhost", timeout: 1_000]
+    mixed_opts = [pool_size: 1] ++ opts
+    ch_opts = Keyword.take(mixed_opts, Ch.start_option_keys())
 
-    assert {:ok, ^opts} = Ch.validate_start_options(opts)
+    assert {:ok, ^opts} = Ch.validate_start_options(ch_opts)
     assert %NimbleOptions{} = schema = Ch.start_options_schema()
     assert {:ok, ^opts} = NimbleOptions.validate(opts, schema)
+    assert Ch.start_option_keys() == Keyword.keys(schema.schema)
   end
 
   test "pool startup accepts options without validation" do
@@ -81,10 +84,13 @@ defmodule Ch.OptionsTest do
 
   test "query validator and schema accept Ch options" do
     opts = [decode: true, command: :select]
+    mixed_opts = [timeout: 1_000] ++ opts
+    ch_opts = Keyword.take(mixed_opts, Ch.query_option_keys())
 
-    assert {:ok, ^opts} = Ch.validate_query_options(opts)
+    assert {:ok, ^opts} = Ch.validate_query_options(ch_opts)
     assert %NimbleOptions{} = schema = Ch.query_options_schema()
     assert {:ok, ^opts} = NimbleOptions.validate(opts, schema)
+    assert Ch.query_option_keys() == Keyword.keys(schema.schema)
   end
 
   test "queries and streams accept options without validation" do

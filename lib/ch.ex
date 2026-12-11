@@ -69,6 +69,7 @@ defmodule Ch do
 
   @start_options @common_options ++ start_options
   @start_schema NimbleOptions.new!(@start_options)
+  @start_option_keys Keyword.keys(@start_schema.schema)
 
   query_options = [
     command: [
@@ -107,6 +108,7 @@ defmodule Ch do
   ]
 
   @query_schema NimbleOptions.new!(@common_options ++ query_options)
+  @query_option_keys Keyword.keys(@query_schema.schema)
 
   @typedoc "Options shared by `start_link/1` and `query/4`."
   @type common_option :: unquote(NimbleOptions.option_typespec(@common_options))
@@ -206,11 +208,10 @@ defmodule Ch do
   Returns `{:ok, validated_options}` or `{:error, %NimbleOptions.ValidationError{}}`.
   Pass a keyword list containing only Ch startup options. To check the Ch keys
   in a list that also includes DBConnection or custom pool options, use
-  `Keyword.take/2` with the schema's keys. Pass the full list to `start_link/1`
-  or `child_spec/1`.
+  `Keyword.take/2` with `start_option_keys/0`. Pass the full list to
+  `start_link/1` or `child_spec/1`.
 
-      ch_keys = Keyword.keys(Ch.start_options_schema().schema)
-      Ch.validate_start_options(Keyword.take(opts, ch_keys))
+      Ch.validate_start_options(Keyword.take(opts, Ch.start_option_keys()))
   """
   @spec validate_start_options(Keyword.t()) ::
           {:ok, [start_option()]} | {:error, NimbleOptions.ValidationError.t()}
@@ -224,16 +225,20 @@ defmodule Ch do
   @spec start_options_schema :: NimbleOptions.t()
   def start_options_schema, do: @start_schema
 
+  @doc "Returns the keys in the Ch startup options schema."
+  @spec start_option_keys :: [atom()]
+  def start_option_keys, do: @start_option_keys
+
   @doc """
   Validates Ch query and stream options against `query_options_schema/0`.
 
   Returns `{:ok, validated_options}` or `{:error, %NimbleOptions.ValidationError{}}`.
   Pass a keyword list containing only Ch query options. To check the Ch keys in
   a list that also includes DBConnection options, use `Keyword.take/2` with the
-  schema's keys. Pass the full list when running the query or stream.
+  keys returned by `query_option_keys/0`. Pass the full list when running the
+  query or stream.
 
-      ch_keys = Keyword.keys(Ch.query_options_schema().schema)
-      Ch.validate_query_options(Keyword.take(opts, ch_keys))
+      Ch.validate_query_options(Keyword.take(opts, Ch.query_option_keys()))
   """
   @spec validate_query_options(Keyword.t()) ::
           {:ok, [query_option()]} | {:error, NimbleOptions.ValidationError.t()}
@@ -246,6 +251,10 @@ defmodule Ch do
   """
   @spec query_options_schema :: NimbleOptions.t()
   def query_options_schema, do: @query_schema
+
+  @doc "Returns the keys in the Ch query and stream options schema."
+  @spec query_option_keys :: [atom()]
+  def query_option_keys, do: @query_option_keys
 
   defp validate_options(opts, schema) do
     if Keyword.keyword?(opts) do
