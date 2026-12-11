@@ -67,6 +67,27 @@ Ch sends a `%NaiveDateTime{}` parameter as text. ClickHouse interprets it in the
 column's timezone or falls back to the server's timezone. A `%DateTime{}` goes
 over as a Unix timestamp, which ClickHouse treats as UTC.
 
+### Validate options
+
+Validation is opt-in. Both validators return `{:ok, validated_options}` or
+`{:error, %ArgumentError{}}`. When a list mixes Ch and DBConnection options,
+validate the Ch subset and pass the full list to the operation so DBConnection
+still receives options such as `:pool_size` and the query's `:timeout`.
+
+```elixir
+start_opts = [hostname: "localhost", pool_size: 2]
+query_opts = [settings: [max_threads: 2], timeout: to_timeout(second: 5)]
+
+ch_start_opts = Keyword.take(start_opts, Ch.start_option_keys())
+ch_query_opts = Keyword.take(query_opts, Ch.query_option_keys())
+
+with {:ok, _} <- Ch.validate_start_options(ch_start_opts),
+     {:ok, _} <- Ch.validate_query_options(ch_query_opts),
+     {:ok, pool} <- Ch.start_link(start_opts) do
+  Ch.query(pool, "SELECT 1", [], query_opts)
+end
+```
+
 ### Select rows in a custom format
 
 Choose the response format with `:format`. With `JSONCompact`, Ch puts the JSON

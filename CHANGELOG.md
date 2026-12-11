@@ -47,7 +47,7 @@
     |> Stream.chunk_every(100)
     |> Stream.map(&Ch.RowBinary.encode_rows(&1, ["UInt64"]))
 
-  # before
+  # before, pass the lazy stream as the insert payload
   Ch.query!(pool, sql, chunks, encode: false)
 
   # after
@@ -62,7 +62,7 @@
   sql = "INSERT INTO events(id) FORMAT RowBinary"
   data = Ch.RowBinary.encode_rows([[1], [2]], ["UInt64"])
 
-  # before
+  # before, pass the encoded data in the parameters argument
   Ch.query!(pool, sql, data, encode: false)
 
   # after
@@ -77,7 +77,7 @@
   ```elixir
   rows = [[%{"event" => "signup"}]]
 
-  # before
+  # before, use plain RowBinary to omit the type header
   Ch.query!(pool, "INSERT INTO events(payload) FORMAT RowBinary", rows, types: [:json])
 
   # after
@@ -89,19 +89,22 @@
   )
   ```
 
-- Validate Ch options explicitly with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. Both return `{:ok, validated_options}` or `{:error, %ArgumentError{}}`. Use `Ch.start_option_keys/0` and `Ch.query_option_keys/0` to filter mixed option lists. https://github.com/plausible/ch/pull/481 https://github.com/plausible/ch/pull/499
+- Opt in to validation with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. https://github.com/plausible/ch/pull/481 https://github.com/plausible/ch/pull/499
 
-  To catch misspelled keys, pass a list of Ch options directly to the validator.
+  Validate the Ch keys in each list, then pass the full options to the pool and query.
 
   ```elixir
-  opts = [multipart: true]
+  start_opts = [hostname: "localhost", database: "default", pool_size: 5]
+  query_opts = [settings: [max_threads: 2], timeout: to_timeout(second: 5)]
+  sql = "SELECT name FROM system.tables WHERE database = currentDatabase()"
 
-  # before
-  Ch.query(pool, "SELECT 1", [], opts)
+  ch_start_opts = Keyword.take(start_opts, Ch.start_option_keys())
+  ch_query_opts = Keyword.take(query_opts, Ch.query_option_keys())
 
-  # after
-  with {:ok, validated_opts} <- Ch.validate_query_options(opts) do
-    Ch.query(pool, "SELECT 1", [], validated_opts)
+  with {:ok, _} <- Ch.validate_start_options(ch_start_opts),
+       {:ok, _} <- Ch.validate_query_options(ch_query_opts),
+       {:ok, pool} <- Ch.start_link(start_opts) do
+    Ch.query(pool, sql, [], query_opts)
   end
   ```
 
