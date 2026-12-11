@@ -217,7 +217,7 @@ defmodule Ch do
       {:ok, [hostname: "localhost"]}
   """
   @spec validate_start_options(Keyword.t()) ::
-          {:ok, [start_option()]} | {:error, NimbleOptions.ValidationError.t()}
+          {:ok, [start_option]} | {:error, NimbleOptions.ValidationError.t()}
   def validate_start_options(opts) do
     validate_options(opts, @start_schema)
   end
@@ -255,7 +255,7 @@ defmodule Ch do
       {:ok, [decode: false]}
   """
   @spec validate_query_options(Keyword.t()) ::
-          {:ok, [query_option()]} | {:error, NimbleOptions.ValidationError.t()}
+          {:ok, [query_option]} | {:error, NimbleOptions.ValidationError.t()}
   def validate_query_options(opts) do
     validate_options(opts, @query_schema)
   end
