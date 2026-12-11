@@ -203,9 +203,11 @@ defmodule Ch do
   end
 
   @doc """
-  Validates Ch startup options against `start_options_schema/0`.
+  Validates Ch startup options.
 
-  Returns `{:ok, validated_options}` or `{:error, %NimbleOptions.ValidationError{}}`.
+  Returns `{:ok, validated_options}` or `{:error, %ArgumentError{}}` with a message
+  describing the validation failure.
+
   Pass a keyword list containing only Ch startup options. To check the Ch keys
   in a list that also includes DBConnection or custom pool options, use
   `Keyword.take/2` with `start_option_keys/0`. Pass the full list to
@@ -217,22 +219,13 @@ defmodule Ch do
       {:ok, [hostname: "localhost"]}
   """
   @spec validate_start_options(Keyword.t()) ::
-          {:ok, [start_option]} | {:error, NimbleOptions.ValidationError.t()}
+          {:ok, [start_option]} | {:error, %ArgumentError{}}
   def validate_start_options(opts) do
     validate_options(opts, @start_schema)
   end
 
   @doc """
-  Returns the `NimbleOptions` schema for Ch startup options.
-
-      iex> NimbleOptions.validate([hostname: "localhost"], Ch.start_options_schema())
-      {:ok, [hostname: "localhost"]}
-  """
-  @spec start_options_schema :: NimbleOptions.t()
-  def start_options_schema, do: @start_schema
-
-  @doc """
-  Returns the keys in the Ch startup options schema.
+  Returns the option keys accepted by `validate_start_options/1`.
 
       iex> Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
       [hostname: "localhost"]
@@ -241,9 +234,11 @@ defmodule Ch do
   def start_option_keys, do: @start_option_keys
 
   @doc """
-  Validates Ch query and stream options against `query_options_schema/0`.
+  Validates Ch query and stream options.
 
-  Returns `{:ok, validated_options}` or `{:error, %NimbleOptions.ValidationError{}}`.
+  Returns `{:ok, validated_options}` or `{:error, %ArgumentError{}}` with a message
+  describing the validation failure.
+
   Pass a keyword list containing only Ch query options. To check the Ch keys in
   a list that also includes DBConnection options, use `Keyword.take/2` with the
   keys returned by `query_option_keys/0`. Pass the full list when running the
@@ -255,22 +250,13 @@ defmodule Ch do
       {:ok, [decode: false]}
   """
   @spec validate_query_options(Keyword.t()) ::
-          {:ok, [query_option]} | {:error, NimbleOptions.ValidationError.t()}
+          {:ok, [query_option]} | {:error, %ArgumentError{}}
   def validate_query_options(opts) do
     validate_options(opts, @query_schema)
   end
 
   @doc """
-  Returns the `NimbleOptions` schema for Ch query and stream options.
-
-      iex> NimbleOptions.validate([decode: false], Ch.query_options_schema())
-      {:ok, [decode: false]}
-  """
-  @spec query_options_schema :: NimbleOptions.t()
-  def query_options_schema, do: @query_schema
-
-  @doc """
-  Returns the keys in the Ch query and stream options schema.
+  Returns the option keys accepted by `validate_query_options/1`.
 
       iex> Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
       [decode: false]
@@ -280,9 +266,12 @@ defmodule Ch do
 
   defp validate_options(opts, schema) do
     if Keyword.keyword?(opts) do
-      NimbleOptions.validate(opts, schema)
+      case NimbleOptions.validate(opts, schema) do
+        {:ok, validated} -> {:ok, validated}
+        {:error, error} -> {:error, ArgumentError.exception(Exception.message(error))}
+      end
     else
-      {:error, %NimbleOptions.ValidationError{message: "expected options to be a keyword list"}}
+      {:error, ArgumentError.exception("expected options to be a keyword list")}
     end
   end
 

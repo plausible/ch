@@ -1,6 +1,5 @@
 defmodule Ch.OptionsTest do
   use ExUnit.Case, async: true
-  alias NimbleOptions.ValidationError
 
   doctest Ch
 
@@ -19,25 +18,28 @@ defmodule Ch.OptionsTest do
     ]
 
     for {key, value} <- opts do
-      assert {:error, %ValidationError{key: ^key}} = Ch.validate_start_options([{key, value}])
+      assert {:error, %ArgumentError{message: message}} =
+               Ch.validate_start_options([{key, value}])
+
+      assert message =~ inspect(key)
     end
   end
 
   test "startup validator rejects unknown keys" do
     for {key, value} <- [pool_size: 1, url: "http://localhost:8123", repo: Example.Repo] do
-      assert {:error, %ValidationError{key: [^key]}} = Ch.validate_start_options([{key, value}])
+      assert {:error, %ArgumentError{message: message}} =
+               Ch.validate_start_options([{key, value}])
+
+      assert message =~ inspect(key)
     end
   end
 
-  test "startup validator and schema accept Ch options" do
+  test "startup keys select Ch options from mixed options" do
     opts = [hostname: "localhost", timeout: 1_000]
     mixed_opts = [pool_size: 1] ++ opts
     ch_opts = Keyword.take(mixed_opts, Ch.start_option_keys())
 
     assert {:ok, ^opts} = Ch.validate_start_options(ch_opts)
-    assert %NimbleOptions{} = schema = Ch.start_options_schema()
-    assert {:ok, ^opts} = NimbleOptions.validate(opts, schema)
-    assert Ch.start_option_keys() == Keyword.keys(schema.schema)
   end
 
   test "pool startup accepts options without validation" do
@@ -50,7 +52,10 @@ defmodule Ch.OptionsTest do
 
   test "query validator rejects unknown options" do
     for {key, value} <- [timeout: 1_000, multiprt: true, encode: false, repo: Example.Repo] do
-      assert {:error, %ValidationError{key: [^key]}} = Ch.validate_query_options([{key, value}])
+      assert {:error, %ArgumentError{message: message}} =
+               Ch.validate_query_options([{key, value}])
+
+      assert message =~ inspect(key)
     end
   end
 
@@ -63,36 +68,37 @@ defmodule Ch.OptionsTest do
           settings: %{1 => true},
           settings: [{"async_insert", 1, 2}]
         ] do
-      assert {:error, %ValidationError{key: ^key}} = Ch.validate_query_options([{key, value}])
+      assert {:error, %ArgumentError{message: message}} =
+               Ch.validate_query_options([{key, value}])
+
+      assert message =~ inspect(key)
     end
   end
 
   test "validators return errors for non-keyword input" do
     for validate <- [&Ch.validate_start_options/1, &Ch.validate_query_options/1],
         opts <- [%{}, [1]] do
-      assert {:error, %ValidationError{} = error} = validate.(opts)
-      assert Exception.message(error) =~ "keyword list"
+      assert {:error, %ArgumentError{message: message}} = validate.(opts)
+      assert message =~ "keyword list"
     end
   end
 
   test "redacts invalid credentials and header values in error messages" do
     for {key, value} <- [password: ["sensitive"], headers: [{:authorization, "sensitive"}]] do
-      assert {:error, %ValidationError{key: ^key} = error} =
+      assert {:error, %ArgumentError{message: message}} =
                Ch.validate_query_options([{key, value}])
 
-      refute Exception.message(error) =~ "sensitive"
+      assert message =~ inspect(key)
+      refute message =~ "sensitive"
     end
   end
 
-  test "query validator and schema accept Ch options" do
+  test "query keys select Ch options from mixed options" do
     opts = [decode: true, command: :select]
     mixed_opts = [timeout: 1_000] ++ opts
     ch_opts = Keyword.take(mixed_opts, Ch.query_option_keys())
 
     assert {:ok, ^opts} = Ch.validate_query_options(ch_opts)
-    assert %NimbleOptions{} = schema = Ch.query_options_schema()
-    assert {:ok, ^opts} = NimbleOptions.validate(opts, schema)
-    assert Ch.query_option_keys() == Keyword.keys(schema.schema)
   end
 
   test "queries and streams accept options without validation" do

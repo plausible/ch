@@ -7,7 +7,7 @@
 - Use `Ch.stream/4` for lazy inserts. Support for lazy insert bodies has been removed from `Ch.query/4` and `Ch.query!/4`. [#490](https://github.com/plausible/ch/pull/490)
 - Append preencoded insert data to the SQL statement as iodata. Ch has removed the `:encode` option and support for passing raw insert payloads as query parameters. [#491](https://github.com/plausible/ch/pull/491)
 - `RowBinaryWithNamesAndTypes` inserts now preserve `JSON(...)` type options in the header. [#308](https://github.com/plausible/ch/issues/308)
-- Validate Ch options explicitly with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. Both return `{:ok, validated_options}` or `{:error, %NimbleOptions.ValidationError{}}`. Use `Ch.start_options_schema/0` and `Ch.query_options_schema/0` to access the schemas, or `Ch.start_option_keys/0` and `Ch.query_option_keys/0` to filter mixed option lists. [#481](https://github.com/plausible/ch/pull/481)
+- Validate Ch options explicitly with `Ch.validate_start_options/1` and `Ch.validate_query_options/1`. Both return `{:ok, validated_options}` or `{:error, %ArgumentError{}}`. Use `Ch.start_option_keys/0` and `Ch.query_option_keys/0` to filter mixed option lists. [#481](https://github.com/plausible/ch/pull/481)
 
 ## 0.9.4 (2026-12-02)
 
