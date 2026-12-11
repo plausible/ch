@@ -8,8 +8,7 @@
 - Remove the `:encode` option and raw INSERT payloads from query parameters. Preencoded data goes in the SQL statement. https://github.com/plausible/ch/pull/491
 - Preserve `JSON(...)` type options in `RowBinaryWithNamesAndTypes` insert headers. https://github.com/plausible/ch/issues/308
 - Validate startup and query options. https://github.com/plausible/ch/pull/481
-- Reserve `Ch.Error` for HTTP error responses and use `RuntimeError` for the client failures it previously represented.
-- Skip interim HTTP responses when opening a query stream.
+- Reserve `Ch.Error` for HTTP error responses and use `RuntimeError` for the client failures it previously represented. https://github.com/plausible/ch/pull/496
 
 ## 0.9.4 (2026-12-02)
 
