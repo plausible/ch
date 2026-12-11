@@ -690,7 +690,7 @@ defmodule Ch.ConnectionTest do
       parameterize_query!(
         ctx,
         "INSERT INTO test_json_as_string(json) FORMAT RowBinary",
-        _rows = [[Jason.encode_to_iodata!(%{"a" => 42})], [Jason.encode_to_iodata!(%{"b" => 10})]],
+        _rows = [[JSON.encode_to_iodata!(%{"a" => 42})], [JSON.encode_to_iodata!(%{"b" => 10})]],
         types: [:string],
         settings: [
           enable_json_type: 1,
@@ -1377,7 +1377,8 @@ defmodule Ch.ConnectionTest do
                [],
                format: "JSONCompact"
              ).rows
-             |> Jason.decode!()
+             |> IO.iodata_to_binary()
+             |> JSON.decode!()
              |> Map.fetch!("data") == [
                [[10, 10], "Point"],
                [[20, 20], "Point"]
@@ -1422,7 +1423,8 @@ defmodule Ch.ConnectionTest do
                [],
                format: "JSONCompact"
              ).rows
-             |> Jason.decode!()
+             |> IO.iodata_to_binary()
+             |> JSON.decode!()
              |> Map.fetch!("data") == [
                [[[0, 0], [10, 0], [10, 10], [0, 10]], "Ring"],
                [[[20, 20], [0, 0], [0, 20]], "Ring"]
@@ -1480,7 +1482,8 @@ defmodule Ch.ConnectionTest do
                [],
                format: "JSONCompact"
              ).rows
-             |> Jason.decode!()
+             |> IO.iodata_to_binary()
+             |> JSON.decode!()
              |> Map.fetch!("data") == [
                [[[[0, 1], [10, 3.2]], [], [[2, 2]]], "Polygon"],
                [
@@ -1568,7 +1571,8 @@ defmodule Ch.ConnectionTest do
                [],
                format: "JSONCompact"
              ).rows
-             |> Jason.decode!()
+             |> IO.iodata_to_binary()
+             |> JSON.decode!()
              |> Map.fetch!("data") == [
                [
                  [

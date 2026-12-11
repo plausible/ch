@@ -11,7 +11,7 @@ Ch also powers the [Ecto ClickHouse adapter](https://github.com/plausible/ecto_c
 
 ## Installation
 
-Add `:ch` to your Mix dependencies.
+Ch requires Elixir 1.18 or later. Add `:ch` to your Mix dependencies.
 
 ```elixir
 defp deps do
@@ -69,14 +69,15 @@ over as a Unix timestamp, which ClickHouse treats as UTC.
 
 ### Select rows in a custom format
 
-Choose the response format with `:format`. With `JSONCompact`, Ch puts the JSON
-in `rows` as iodata, ready to pass to Jason. See the [ClickHouse formats reference](https://clickhouse.com/docs/en/interfaces/formats).
+Choose the response format with `:format`. With `JSONCompact`, Ch puts raw JSON
+in `rows` as iodata. Convert it to a binary before decoding it with
+`JSON.decode!/1`. See the [ClickHouse formats reference](https://clickhouse.com/docs/en/interfaces/formats).
 
 ```elixir
 %Ch.Result{rows: json} =
   Ch.query!(pid, "SELECT * FROM system.numbers LIMIT 3", [], format: "JSONCompact")
 
-%{"data" => [[0], [1], [2]]} = Jason.decode!(json)
+%{"data" => [[0], [1], [2]]} = JSON.decode!(IO.iodata_to_binary(json))
 ```
 
 > Since **ClickHouse 26.8**, the `X-ClickHouse-Format` header takes precedence over a
@@ -218,6 +219,9 @@ field :payload, Ch,
   type: "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
 ```
 
+Ch uses Elixir's built-in JSON codec. If a JSON value includes a custom struct,
+give it a `JSON.Encoder` implementation or convert it to a map before inserting.
+
 ### Insert rows in a custom format
 
 Name the input format in the SQL, then append a newline and the data you've
@@ -348,7 +352,7 @@ utf8 = "a�b"
 %Ch.Result{rows: %{"data" => [[^utf8]]}} =
   pid
   |> Ch.query!("SELECT * FROM ch_utf8", [], format: "JSONCompact")
-  |> Map.update!(:rows, &Jason.decode!/1)
+  |> Map.update!(:rows, fn rows -> JSON.decode!(IO.iodata_to_binary(rows)) end)
 ```
 
 Use the `:binary` type to read the raw bytes and skip UTF-8 validation.
