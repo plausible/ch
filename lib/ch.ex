@@ -230,7 +230,7 @@ defmodule Ch do
       iex> Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
       [hostname: "localhost"]
   """
-  @spec start_option_keys :: [atom()]
+  @spec start_option_keys :: [atom]
   def start_option_keys, do: @start_option_keys
 
   @doc """
@@ -261,7 +261,7 @@ defmodule Ch do
       iex> Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
       [decode: false]
   """
-  @spec query_option_keys :: [atom()]
+  @spec query_option_keys :: [atom]
   def query_option_keys, do: @query_option_keys
 
   defp validate_options(opts, schema) do
