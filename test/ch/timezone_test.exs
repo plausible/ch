@@ -30,11 +30,11 @@ defmodule Ch.TimezoneTest do
              %{"naive" => ~N[2022-01-01 12:00:00]}
            ).rows == [[~N[2022-01-01 11:00:00], "2022-01-01 12:00:00"]]
 
-    # Cover the positional parameter path and verify that daylight-saving time is observed.
+    # Use a numbered parameter name and verify that daylight-saving time is observed.
     assert parameterize_query!(
              ctx,
              "SELECT {$0:DateTime} AS d, toString(d)",
-             [~N[2022-07-01 12:00:00]]
+             %{"$0" => ~N[2022-07-01 12:00:00]}
            ).rows == [[~N[2022-07-01 10:00:00], "2022-07-01 12:00:00"]]
   end
 
@@ -47,7 +47,7 @@ defmodule Ch.TimezoneTest do
                parameterize_query!(
                  ctx,
                  "SELECT {$0:DateTime64(#{precision})}",
-                 [~N[2022-01-01 12:00:00]]
+                 %{"$0" => ~N[2022-01-01 12:00:00]}
                ).rows
 
       assert NaiveDateTime.compare(datetime, ~N[2022-01-01 03:00:00]) == :eq
@@ -57,7 +57,7 @@ defmodule Ch.TimezoneTest do
     assert parameterize_query!(
              ctx,
              "SELECT {$0:DateTime64(3)} AS d, toString(d)",
-             [~N[2022-01-01 12:00:00.123]]
+             %{"$0" => ~N[2022-01-01 12:00:00.123]}
            ).rows == [[~N[2022-01-01 03:00:00.123], "2022-01-01 12:00:00.123"]]
   end
 
@@ -69,7 +69,7 @@ defmodule Ch.TimezoneTest do
       assert parameterize_query!(
                ctx,
                "SELECT {$0:DateTime64(#{precision})}",
-               [datetime]
+               %{"$0" => datetime}
              ).rows == [[truncate_naive_datetime(datetime, precision)]]
     end
   end
@@ -78,13 +78,13 @@ defmodule Ch.TimezoneTest do
     ctx = setup_conn(ctx, "Asia/Kathmandu")
 
     # Composite params apply the same session conversion to each naive DateTime element.
-    assert parameterize_query!(ctx, "SELECT {$0:Array(DateTime)}", [
-             [~N[2022-01-01 12:00:00]]
-           ]).rows == [[[~N[2022-01-01 06:15:00]]]]
+    assert parameterize_query!(ctx, "SELECT {$0:Array(DateTime)}", %{
+             "$0" => [~N[2022-01-01 12:00:00]]
+           }).rows == [[[~N[2022-01-01 06:15:00]]]]
 
-    assert parameterize_query!(ctx, "SELECT {$0:Array(DateTime)}", [
-             [~U[2022-01-01 12:00:00Z]]
-           ]).rows == [[[~N[2022-01-01 12:00:00]]]]
+    assert parameterize_query!(ctx, "SELECT {$0:Array(DateTime)}", %{
+             "$0" => [~U[2022-01-01 12:00:00Z]]
+           }).rows == [[[~N[2022-01-01 12:00:00]]]]
   end
 
   @tag :dynamic
@@ -106,7 +106,7 @@ defmodule Ch.TimezoneTest do
     assert parameterize_query!(
              ctx,
              "SELECT {$0:DateTime} AS d, toString(d), {$1:DateTime64(3)} AS d64, toString(d64)",
-             [~U[2022-01-01 12:00:00Z], ~U[2022-01-01 12:00:00.123Z]]
+             %{"$0" => ~U[2022-01-01 12:00:00Z], "$1" => ~U[2022-01-01 12:00:00.123Z]}
            ).rows == [
              [
                ~N[2022-01-01 12:00:00],

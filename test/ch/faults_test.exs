@@ -36,7 +36,7 @@ defmodule Ch.FaultsTest do
       log =
         capture_async_log(fn ->
           assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
-                   Ch.query(conn, "select 1 + 1", [], query_options)
+                   Ch.query(conn, "select 1 + 1", %{}, query_options)
 
           # make the server reachable
           {:ok, listen} = :gen_tcp.listen(port, @socket_opts)
@@ -48,7 +48,7 @@ defmodule Ch.FaultsTest do
 
           spawn_link(fn ->
             assert {:ok, %{num_rows: 1, rows: [[2]]}} =
-                     Ch.query(conn, "select 1 + 1", [], query_options)
+                     Ch.query(conn, "select 1 + 1", %{}, query_options)
 
             send(test, :done)
           end)
@@ -278,7 +278,7 @@ defmodule Ch.FaultsTest do
 
       query =
         Task.async(fn ->
-          Ch.query(conn, "select toUInt8(1)", [], [types: ["UInt8"]] ++ query_options)
+          Ch.query(conn, "select toUInt8(1)", %{}, [types: ["UInt8"]] ++ query_options)
         end)
 
       _request = intercept_packets(mint)
@@ -310,7 +310,7 @@ defmodule Ch.FaultsTest do
       :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
       :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
-      query = Task.async(fn -> Ch.query(conn, "select 1", [], query_options) end)
+      query = Task.async(fn -> Ch.query(conn, "select 1", %{}, query_options) end)
       _request = intercept_packets(mint)
 
       body = "Too many requests"
@@ -356,7 +356,7 @@ defmodule Ch.FaultsTest do
 
           select =
             Task.async(fn ->
-              Ch.query(conn, "select 1 + 1", [], [timeout: 500] ++ query_options)
+              Ch.query(conn, "select 1 + 1", %{}, [timeout: 500] ++ query_options)
             end)
 
           # Forward only the beginning of the query response.
@@ -385,7 +385,7 @@ defmodule Ch.FaultsTest do
         Task.async(fn ->
           DBConnection.run(
             conn,
-            fn conn -> Ch.query(conn, "select 1 + 1", [], opts) end,
+            fn conn -> Ch.query(conn, "select 1 + 1", %{}, opts) end,
             timeout: 5_000
           )
         end)
@@ -415,7 +415,7 @@ defmodule Ch.FaultsTest do
 
         select =
           Task.async(fn ->
-            Ch.query(conn, "select 1 + 1", [], query_options)
+            Ch.query(conn, "select 1 + 1", %{}, query_options)
           end)
 
         # failed select 1 + 1
@@ -442,7 +442,7 @@ defmodule Ch.FaultsTest do
 
       log =
         capture_async_log(fn ->
-          select = Task.async(fn -> Ch.query(conn, "select 1 + 1", [], query_options) end)
+          select = Task.async(fn -> Ch.query(conn, "select 1 + 1", %{}, query_options) end)
           assert_receive {:tcp_closed, ^stale}, 5_000
           refute_received {:tcp, ^stale, _bytes}
           {:ok, fresh} = :gen_tcp.accept(listen, 5_000)
@@ -477,7 +477,7 @@ defmodule Ch.FaultsTest do
 
           select =
             Task.async(fn ->
-              Ch.query(conn, "select 1 + 1", [], query_options)
+              Ch.query(conn, "select 1 + 1", %{}, query_options)
             end)
 
           # first select 1 + 1
@@ -506,7 +506,7 @@ defmodule Ch.FaultsTest do
 
           select =
             Task.async(fn ->
-              Ch.query(conn, "select 2 + 2", [], query_options)
+              Ch.query(conn, "select 2 + 2", %{}, query_options)
             end)
 
           # select 2 + 2
@@ -539,7 +539,7 @@ defmodule Ch.FaultsTest do
           :ok = :gen_tcp.send(mint, intercept_packets(clickhouse))
 
           spawn_link(fn ->
-            assert {:ok, %Result{rows: [[1]]}} = Ch.query(conn, "select 1", [], query_options)
+            assert {:ok, %Result{rows: [[1]]}} = Ch.query(conn, "select 1", %{}, query_options)
             send(test, :done)
           end)
 
@@ -585,7 +585,7 @@ defmodule Ch.FaultsTest do
 
     test "does not replay an ordinary INSERT", ctx do
       assert_lost_acknowledgement(ctx, fn ->
-        Ch.query!(ctx.conn, "INSERT INTO #{ctx.table} VALUES (42)", [], ctx.query_options)
+        Ch.query!(ctx.conn, "INSERT INTO #{ctx.table} VALUES (42)", %{}, ctx.query_options)
       end)
     end
 
@@ -596,7 +596,7 @@ defmodule Ch.FaultsTest do
         DBConnection.run(ctx.conn, fn conn ->
           Enum.into(
             chunks,
-            Ch.stream(conn, "INSERT INTO #{ctx.table} FORMAT RowBinary\n", [], ctx.query_options)
+            Ch.stream(conn, "INSERT INTO #{ctx.table} FORMAT RowBinary\n", %{}, ctx.query_options)
           )
         end)
       end)
@@ -617,7 +617,9 @@ defmodule Ch.FaultsTest do
             assert_raise Mint.TransportError, fn ->
               DBConnection.run(
                 conn,
-                fn conn -> conn |> Ch.stream("SELECT 1", [], query_options) |> Enum.to_list() end,
+                fn conn ->
+                  conn |> Ch.stream("SELECT 1", %{}, query_options) |> Enum.to_list()
+                end,
                 timeout: 500
               )
             end
@@ -641,7 +643,7 @@ defmodule Ch.FaultsTest do
         Task.async(fn ->
           assert_raise Ch.Error, fn ->
             DBConnection.run(conn, fn conn ->
-              conn |> Ch.stream("select ", [], query_options) |> Enum.to_list()
+              conn |> Ch.stream("select ", %{}, query_options) |> Enum.to_list()
             end)
           end
         end)

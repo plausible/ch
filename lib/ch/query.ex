@@ -123,7 +123,7 @@ defimpl DBConnection.Query, for: Ch.Query do
 
   @spec encode(Query.t(), params, [Ch.query_option()]) ::
           {query_params, Mint.Types.headers(), body}
-        when params: map | [term] | [row :: [term]],
+        when params: map | [row :: [term]],
              query_params: [{String.t(), String.t()}],
              body: iodata
 
@@ -132,11 +132,11 @@ defimpl DBConnection.Query, for: Ch.Query do
       names = Keyword.get(opts, :names) ->
         types = Keyword.fetch!(opts, :types)
         header = RowBinary.encode_names_and_types(names, types)
-        data = RowBinary.encode_rows(params, types)
+        data = encode_insert_rows(params, types)
         {_query_params = [], headers(opts), [statement, ?\n, header | data]}
 
       types = Keyword.get(opts, :types) ->
-        data = RowBinary.encode_rows(params, types)
+        data = encode_insert_rows(params, types)
         {_query_params = [], headers(opts), [statement, ?\n | data]}
 
       true ->
@@ -168,41 +168,18 @@ defimpl DBConnection.Query, for: Ch.Query do
     {query_params(params), headers(opts, [{"x-clickhouse-format", format}]), statement}
   end
 
-  defp multipart_params(params, boundary) when is_map(params) do
-    multipart_named_params(Map.to_list(params), boundary, [])
+  defp encode_insert_rows(params, types) do
+    rows = if params == %{}, do: [], else: params
+    RowBinary.encode_rows(rows, types)
   end
 
-  defp multipart_params(params, boundary) when is_list(params) do
-    multipart_positional_params(params, 0, boundary, [])
+  defp multipart_params(params, boundary) do
+    Enum.reduce(params_map!(params), [], fn {name, value}, acc ->
+      # ClickHouse reads multipart field names literally, including the "$" in numbered placeholders.
+      name = URI.encode(name, &(URI.char_unreserved?(&1) or &1 == ?$))
+      add_multipart_part(acc, "param_" <> name, encode_param(value), boundary)
+    end)
   end
-
-  defp multipart_named_params([{name, value} | params], boundary, acc) do
-    acc =
-      add_multipart_part(
-        acc,
-        "param_" <> URI.encode_www_form(name),
-        encode_param(value),
-        boundary
-      )
-
-    multipart_named_params(params, boundary, acc)
-  end
-
-  defp multipart_named_params([], _boundary, acc), do: acc
-
-  defp multipart_positional_params([value | params], idx, boundary, acc) do
-    acc =
-      add_multipart_part(
-        acc,
-        "param_$" <> Integer.to_string(idx),
-        encode_param(value),
-        boundary
-      )
-
-    multipart_positional_params(params, idx + 1, boundary, acc)
-  end
-
-  defp multipart_positional_params([], _idx, _boundary, acc), do: acc
 
   @compile inline: [add_multipart_part: 4]
   defp add_multipart_part(multipart, name, value, boundary) do
@@ -286,14 +263,14 @@ defimpl DBConnection.Query, for: Ch.Query do
     end
   end
 
-  defp query_params(params) when is_map(params) do
-    Enum.map(params, fn {k, v} -> {"param_#{k}", encode_param(v)} end)
+  defp query_params(params) do
+    Enum.map(params_map!(params), fn {name, value} -> {"param_#{name}", encode_param(value)} end)
   end
 
-  defp query_params(params) when is_list(params) do
-    params
-    |> Enum.with_index()
-    |> Enum.map(fn {v, idx} -> {"param_$#{idx}", encode_param(v)} end)
+  defp params_map!(params) when is_map(params), do: params
+
+  defp params_map!(_params) do
+    raise ArgumentError, "expected Ch query parameters to be a map"
   end
 
   defp encode_param(n) when is_integer(n), do: Integer.to_string(n)

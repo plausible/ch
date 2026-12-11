@@ -4,7 +4,7 @@ defmodule Ch.Test do
   def database, do: Application.fetch_env!(:ch, :database)
 
   # makes a query in a short lived process so that pool automatically exits once finished
-  def query(sql, params \\ [], opts \\ []) do
+  def query(sql, params \\ %{}, opts \\ []) do
     task =
       Task.async(fn ->
         {:ok, pid} = Ch.start_link(opts)
@@ -24,7 +24,7 @@ defmodule Ch.Test do
     end
   end
 
-  def parameterize_query(ctx, sql, params \\ [], options \\ []) do
+  def parameterize_query(ctx, sql, params \\ %{}, options \\ []) do
     Ch.query(
       ctx.conn,
       sql,
@@ -33,7 +33,7 @@ defmodule Ch.Test do
     )
   end
 
-  def parameterize_query!(ctx, sql, params \\ [], options \\ []) do
+  def parameterize_query!(ctx, sql, params \\ %{}, options \\ []) do
     Ch.query!(
       ctx.conn,
       sql,

@@ -47,8 +47,8 @@ defaults = [
 
 ### Select rows
 
-Pass positional parameters as a list or named parameters as a map. ClickHouse
-gets the type from the placeholder, such as `UInt8` in the examples below.
+Pass query parameters as a map. Each key matches the placeholder name in the
+SQL, such as `"$0"` or `"limit"`. ClickHouse reads the type from the placeholder.
 
 ```elixir
 {:ok, pid} = Ch.start_link()
@@ -57,7 +57,7 @@ gets the type from the placeholder, such as `UInt8` in the examples below.
   Ch.query(pid, "SELECT * FROM system.numbers LIMIT 3")
 
 {:ok, %Ch.Result{rows: [[0], [1], [2]]}} =
-  Ch.query(pid, "SELECT * FROM system.numbers LIMIT {$0:UInt8}", [3])
+  Ch.query(pid, "SELECT * FROM system.numbers LIMIT {$0:UInt8}", %{"$0" => 3})
 
 {:ok, %Ch.Result{rows: [[0], [1], [2]]}} =
   Ch.query(pid, "SELECT * FROM system.numbers LIMIT {limit:UInt8}", %{"limit" => 3})
@@ -74,7 +74,7 @@ in `rows` as iodata, ready to pass to Jason. See the [ClickHouse formats referen
 
 ```elixir
 %Ch.Result{rows: json} =
-  Ch.query!(pid, "SELECT * FROM system.numbers LIMIT 3", [], format: "JSONCompact")
+  Ch.query!(pid, "SELECT * FROM system.numbers LIMIT 3", %{}, format: "JSONCompact")
 
 %{"data" => [[0], [1], [2]]} = Jason.decode!(json)
 ```
@@ -85,11 +85,11 @@ in `rows` as iodata, ready to pass to Jason. See the [ClickHouse formats referen
 > Set `:format` to request a different response format. ClickHouse still reads
 > the input format from `INSERT ... FORMAT ...`. See the [ClickHouse change](https://github.com/ClickHouse/ClickHouse/pull/105249).
 
-### Send large parameter lists through a reverse proxy
+### Send large query parameters through a reverse proxy
 
-A long parameter list can push the request URL past a reverse proxy's length
-limit and trigger a `414 Request-URI Too Large` error. Set `multipart: true` to
-send the SQL and parameters in the request body.
+Large parameter values or many parameters can push the request URL past a
+reverse proxy's length limit and trigger a `414 Request-URI Too Large` error.
+Set `multipart: true` to send the SQL and parameters in the request body.
 
 ```elixir
 {:ok, pid} = Ch.start_link()
@@ -115,7 +115,7 @@ Ch.query!(pid, "CREATE TABLE IF NOT EXISTS ch_demo(id UInt64) ENGINE Null")
   Ch.query!(pid, "INSERT INTO ch_demo(id) VALUES (0), (1)")
 
 %Ch.Result{num_rows: 2} =
-  Ch.query!(pid, "INSERT INTO ch_demo(id) VALUES ({$0:UInt8}), ({$1:UInt32})", [0, 1])
+  Ch.query!(pid, "INSERT INTO ch_demo(id) VALUES ({$0:UInt8}), ({$1:UInt32})", %{"$0" => 0, "$1" => 1})
 
 %Ch.Result{num_rows: 2} =
   Ch.query!(pid, "INSERT INTO ch_demo(id) VALUES ({a:UInt16}), ({b:UInt64})", %{"a" => 0, "b" => 1})
@@ -272,7 +272,7 @@ settings = [async_insert: 1]
   Ch.query!(pid, "SHOW SETTINGS LIKE 'async_insert'")
 
 %Ch.Result{rows: [["async_insert", "Bool", "1"]]} =
-  Ch.query!(pid, "SHOW SETTINGS LIKE 'async_insert'", [], settings: settings)
+  Ch.query!(pid, "SHOW SETTINGS LIKE 'async_insert'", %{}, settings: settings)
 ```
 
 ## Caveats
@@ -347,7 +347,7 @@ utf8 = "a�b"
 
 %Ch.Result{rows: %{"data" => [[^utf8]]}} =
   pid
-  |> Ch.query!("SELECT * FROM ch_utf8", [], format: "JSONCompact")
+  |> Ch.query!("SELECT * FROM ch_utf8", %{}, format: "JSONCompact")
   |> Map.update!(:rows, &Jason.decode!/1)
 ```
 
@@ -355,7 +355,7 @@ Use the `:binary` type to read the raw bytes and skip UTF-8 validation.
 
 ```elixir
 %Ch.Result{rows: [[^bin]]} =
-  Ch.query!(pid, "SELECT * FROM ch_utf8", [], types: [:binary])
+  Ch.query!(pid, "SELECT * FROM ch_utf8", %{}, types: [:binary])
 ```
 
 ### Binary references in RowBinary

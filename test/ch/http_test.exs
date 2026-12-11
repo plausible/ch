@@ -16,7 +16,7 @@ defmodule Ch.HTTPTest do
 
     test "sets user-agent to ch/<version> by default", %{ch: ch, query_options: query_options} do
       %Ch.Result{rows: [[123]], headers: resp_header} =
-        Ch.query!(ch, "select 123", [], query_options)
+        Ch.query!(ch, "select 123", %{}, query_options)
 
       {"x-clickhouse-query-id", query_id} = List.keyfind!(resp_header, "x-clickhouse-query-id", 0)
 
@@ -31,7 +31,7 @@ defmodule Ch.HTTPTest do
         Ch.query!(
           ch,
           "select 123",
-          _params = [],
+          _params = %{},
           Keyword.merge(query_options, headers: req_headers)
         )
 
