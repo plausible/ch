@@ -7,7 +7,7 @@
   ```elixir
   {:error, %Ch.Error{} = error} = Ch.query(pool, "SELECT missing_column")
 
-  # before
+  # before, you had to read the header manually
   case List.keyfind(error.headers || [], "x-clickhouse-query-id", 0) do
     {_, id} -> id
     nil -> nil
@@ -20,10 +20,10 @@
 - Query and stream I/O now use DBConnection's checkout deadline. https://github.com/plausible/ch/pull/485
 
   When you check out a connection explicitly, set the timeout on the checkout.
-  Queries and streams on that connection share its budget.
+  Queries and streams on that connection share its budget. https://github.com/plausible/ecto_ch/issues/266
 
   ```elixir
-  # before
+  # before, the receive timeout was set per query
   DBConnection.run(pool, fn conn ->
     Ch.query!(conn, "SELECT 1", [], timeout: to_timeout(second: 5))
   end)
