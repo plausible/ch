@@ -47,7 +47,7 @@
     |> Stream.chunk_every(100)
     |> Stream.map(&Ch.RowBinary.encode_rows(&1, ["UInt64"]))
 
-  # before, pass the lazy stream as the insert payload
+  # before, you could pass the lazy stream as the insert payload
   Ch.query!(pool, sql, chunks, encode: false)
 
   # after
@@ -62,7 +62,7 @@
   sql = "INSERT INTO events(id) FORMAT RowBinary"
   data = Ch.RowBinary.encode_rows([[1], [2]], ["UInt64"])
 
-  # before, pass the encoded data in the parameters argument
+  # before, you could pass the encoded data in the parameters argument
   Ch.query!(pool, sql, data, encode: false)
 
   # after
