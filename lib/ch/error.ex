@@ -1,22 +1,22 @@
 defmodule Ch.Error do
-  @moduledoc "Error struct for HTTP failures and client errors."
+  @moduledoc "An HTTP error response from the configured ClickHouse endpoint or an intermediary."
   defexception [:code, :message, :status, :headers]
 
   @typedoc """
-  The Error struct. See [ErrorCodes.cpp](https://github.com/ClickHouse/ClickHouse/blob/5ce532e6f930c6f7fbdfa98b0327cc007df894b7/src/Common/ErrorCodes.cpp#) for possible errors.
+  An error built by Ch from a complete HTTP response. See [ErrorCodes.cpp](https://github.com/ClickHouse/ClickHouse/blob/5ce532e6f930c6f7fbdfa98b0327cc007df894b7/src/Common/ErrorCodes.cpp#) for ClickHouse error codes.
 
   ## Fields
 
     * `:code` - The numeric ClickHouse error code from the response header, if available
-    * `:message` - The HTTP response body or the client error message
-    * `:status` - The HTTP response status, or `nil` for client errors
-    * `:headers` - The HTTP response headers with lowercase names, or `nil` for client errors
+    * `:message` - The HTTP response body
+    * `:status` - The HTTP response status
+    * `:headers` - The HTTP response headers with lowercase names, or `[]` if the response has no headers
   """
   @type t :: %__MODULE__{
           code: non_neg_integer | nil,
-          message: String.t(),
-          status: Mint.Types.status() | nil,
-          headers: Mint.Types.headers() | nil
+          message: binary(),
+          status: Mint.Types.status(),
+          headers: Mint.Types.headers()
         }
 
   @doc """
@@ -32,7 +32,7 @@ defmodule Ch.Error do
 
   @doc false
   @spec new(Mint.Types.status(), Mint.Types.headers(), iodata) :: t
-  def new(status, headers, data) do
+  def new(status, headers, data) when is_integer(status) and is_list(headers) do
     %__MODULE__{
       status: status,
       headers: headers,

@@ -193,7 +193,8 @@ defmodule Ch.FaultsTest do
           assert Port.info(mint2)
         end)
 
-      assert log =~ "failed to connect: ** (Ch.Error) unexpected result for 'select 1, version()'"
+      assert log =~
+               "failed to connect: ** (RuntimeError) unexpected result for 'select 1, version()'"
     end
   end
 
@@ -337,6 +338,49 @@ defmodule Ch.FaultsTest do
       assert Ch.Error.query_id(error) == nil
       assert {"retry-after", "30"} in headers
       assert {"x-proxy-id", "test-proxy"} in headers
+    end
+
+    test "preserves a complete HTTP error response with no headers", ctx do
+      {conn, mint} = connect_through_proxy(ctx)
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], ctx.query_options) end)
+
+      _request = intercept_packets(mint)
+      :ok = :gen_tcp.send(mint, "HTTP/1.0 503 Service Unavailable\r\n\r\nService unavailable")
+      :ok = :gen_tcp.shutdown(mint, :write)
+
+      assert {:error,
+              %Ch.Error{status: 503, headers: [], code: nil, message: "Service unavailable"}} =
+               Task.await(query)
+    end
+
+    @tag capture_log: true
+    test "returns a Mint error for a malformed status line", ctx do
+      {conn, mint} = connect_through_proxy(ctx)
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], ctx.query_options) end)
+
+      _request = intercept_packets(mint)
+      :ok = :gen_tcp.send(mint, "HTTP/1.1 XXX Bad Status\r\n\r\n")
+
+      assert {:error, %Mint.HTTPError{reason: :invalid_status_line}} = Task.await(query)
+    end
+
+    @tag capture_log: true
+    test "returns a Mint error when an HTTP error response ends before its body is complete",
+         ctx do
+      {conn, mint} = connect_through_proxy(ctx)
+      query = Task.async(fn -> Ch.query(conn, "SELECT 1", [], ctx.query_options) end)
+
+      _request = intercept_packets(mint)
+
+      :ok =
+        :gen_tcp.send(
+          mint,
+          "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 19\r\n\r\nService"
+        )
+
+      :ok = :gen_tcp.shutdown(mint, :write)
+
+      assert {:error, %Mint.TransportError{reason: :closed}} = Task.await(query)
     end
 
     test "returns a query error when the checkout times out during a response", %{
@@ -604,6 +648,28 @@ defmodule Ch.FaultsTest do
   end
 
   describe "stream" do
+    test "streams results after informational responses", ctx do
+      {conn, mint} = connect_through_proxy(ctx)
+
+      stream =
+        Task.async(fn ->
+          DBConnection.run(conn, fn conn ->
+            conn
+            |> Ch.stream("SELECT 1", [], ctx.query_options)
+            |> Enum.to_list()
+          end)
+        end)
+
+      :ok = :gen_tcp.send(ctx.clickhouse, intercept_packets(mint))
+      response = intercept_packets(ctx.clickhouse)
+      :ok = :gen_tcp.send(mint, "HTTP/1.1 100 Continue\r\n\r\n")
+      :ok = :gen_tcp.send(mint, ["HTTP/1.1 103 Early Hints\r\nX-Interim: true\r\n\r\n", response])
+
+      results = Task.await(stream)
+      assert Enum.flat_map(results, & &1.rows) == [[1]]
+      refute Enum.any?(results, &({"x-interim", "true"} in &1.headers))
+    end
+
     test "returns the transport error when the checkout times out during declaration", ctx do
       %{port: port, listen: listen, clickhouse: clickhouse, query_options: query_options} = ctx
       conn = start_supervised!({Ch, port: port})
@@ -649,7 +715,7 @@ defmodule Ch.FaultsTest do
       :ok = :gen_tcp.send(clickhouse, intercept_packets(mint))
       response = intercept_packets(clickhouse)
       response = Regex.replace(~r/^x-clickhouse-exception-code: [^\r\n]+\r\n/im, response, "")
-      :ok = :gen_tcp.send(mint, response)
+      :ok = :gen_tcp.send(mint, ["HTTP/1.1 100 Continue\r\n\r\n", response])
 
       assert %Ch.Error{
                status: 400,
@@ -662,6 +728,14 @@ defmodule Ch.FaultsTest do
       assert {"x-clickhouse-query-id", query_id} in headers
       assert is_binary(query_id) and query_id != ""
     end
+  end
+
+  defp connect_through_proxy(ctx) do
+    conn = start_supervised!({Ch, port: ctx.port, idle_interval: 60_000})
+    {:ok, mint} = :gen_tcp.accept(ctx.listen, 5_000)
+    :ok = :gen_tcp.send(ctx.clickhouse, intercept_packets(mint))
+    :ok = :gen_tcp.send(mint, intercept_packets(ctx.clickhouse))
+    {conn, mint}
   end
 
   defp assert_lost_acknowledgement(ctx, insert) do

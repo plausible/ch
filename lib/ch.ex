@@ -165,8 +165,9 @@ defmodule Ch do
           | DBConnection.connection_option()
 
   @doc """
-  Runs a query and returns the result as `{:ok, %Ch.Result{}}` or
-  `{:error, Exception.t()}` if there was a database error.
+  Runs a query and returns `{:ok, %Ch.Result{}}` or `{:error, exception}`.
+  HTTP error responses from the ClickHouse endpoint return `Ch.Error`.
+  Connection failures can return exceptions from Mint or DBConnection.
 
   Invalid Ch options raise `ArgumentError`.
 
@@ -186,8 +187,7 @@ defmodule Ch do
   end
 
   @doc """
-  Runs a query and returns the result or raises `Ch.Error` if
-  there was an error. See `query/4`.
+  Runs a query and returns the result or raises the exception that `query/4` would return.
   """
   @doc since: "0.1.0"
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()

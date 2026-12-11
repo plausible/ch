@@ -11,7 +11,8 @@ defmodule Ch.Connection do
   @typep deadline :: integer | :infinity
 
   @impl DBConnection
-  @spec connect([Ch.start_option()]) :: {:ok, conn} | {:error, Error.t() | Mint.Types.error()}
+  @spec connect([Ch.start_option()]) ::
+          {:ok, conn} | {:error, Error.t() | Mint.Types.error() | %RuntimeError{}}
   def connect(opts) do
     scheme = String.to_existing_atom(opts[:scheme] || "http")
     address = opts[:hostname] || "localhost"
@@ -50,7 +51,10 @@ defmodule Ch.Connection do
 
           result ->
             {:ok, _conn} = HTTP.close(conn)
-            reason = Error.exception("unexpected result for '#{handshake}': #{inspect(result)}")
+
+            reason =
+              RuntimeError.exception("unexpected result for '#{handshake}': #{inspect(result)}")
+
             {:error, reason}
         end
       else
@@ -104,12 +108,12 @@ defmodule Ch.Connection do
 
   @impl DBConnection
   def handle_prepare(_query, _opts, conn) do
-    {:error, Error.exception("prepared statements are not supported"), conn}
+    {:error, RuntimeError.exception("prepared statements are not supported"), conn}
   end
 
   @impl DBConnection
   def handle_close(_query, _opts, conn) do
-    {:error, Error.exception("prepared statements are not supported"), conn}
+    {:error, RuntimeError.exception("prepared statements are not supported"), conn}
   end
 
   @impl DBConnection
@@ -135,7 +139,7 @@ defmodule Ch.Connection do
 
       {:ok, query, result, {conn, reader}}
     else
-      {:error, _reason, _conn} = client_error -> client_error
+      {:error, _reason, _conn} = error -> error
       {:disconnect, _reason, _conn} = disconnect -> disconnect
       {:disconnect_and_retry, reason, conn} -> {:disconnect, reason, conn}
     end
@@ -169,9 +173,22 @@ defmodule Ch.Connection do
 
   defp handle_recv_declare([{:status, _ref, status} | responses], %{step: :status} = acc) do
     case status do
-      200 -> handle_recv_declare(responses, %{acc | step: :headers})
-      _other -> :error
+      200 ->
+        handle_recv_declare(responses, %{acc | step: :headers})
+
+      interim when interim in 100..199 and interim != 101 ->
+        handle_recv_declare(responses, %{acc | step: :interim_headers})
+
+      _other ->
+        :error
     end
+  end
+
+  defp handle_recv_declare(
+         [{:headers, _ref, _headers} | responses],
+         %{step: :interim_headers} = acc
+       ) do
+    handle_recv_declare(responses, %{acc | step: :status})
   end
 
   defp handle_recv_declare([{:headers, _ref, headers} | responses], %{step: :headers} = acc) do
@@ -261,7 +278,9 @@ defmodule Ch.Connection do
 
       1 ->
         error =
-          Error.exception("stopping stream before receiving full response by closing connection")
+          RuntimeError.exception(
+            "stopping stream before receiving full response by closing connection"
+          )
 
         {:disconnect, error, conn}
     end
@@ -292,7 +311,7 @@ defmodule Ch.Connection do
           {:disconnect_and_retry, reason, conn}
 
         {:ok, conn, _responses} ->
-          reason = Error.exception("unexpected HTTP response before sending a request")
+          reason = RuntimeError.exception("unexpected HTTP response before sending a request")
           {:disconnect_and_retry, reason, conn}
       end
     else

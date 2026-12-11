@@ -83,6 +83,21 @@ defmodule Ch.StreamTest do
       assert Ch.query!(conn, "select count(*) from collect_stream").rows == [[1_000_000]]
     end
 
+    test "raises the server error at EOF", %{conn: conn, query_options: query_options} do
+      opts = Keyword.put(query_options, :settings, async_insert: 0)
+      statement = "INSERT INTO FUNCTION null('i UInt64') FORMAT RowBinary\n"
+
+      DBConnection.run(conn, fn conn ->
+        {acc, collect} = Collectable.into(Ch.stream(conn, statement, [], opts))
+        acc = collect.(acc, {:cont, <<0>>})
+
+        error = assert_raise Ch.Error, fn -> collect.(acc, :done) end
+        assert %Ch.Error{code: 33, status: status, headers: headers} = error
+        assert status in 400..599
+        assert {"x-clickhouse-exception-code", "33"} in headers
+      end)
+    end
+
     @tag capture_log: true
     test "aborts an insert when the chunk producer raises", %{
       conn: conn,
