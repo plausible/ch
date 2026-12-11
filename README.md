@@ -8,7 +8,6 @@ writes RowBinary, supports native query parameters, and lets you override
 ClickHouse settings for a single query.
 
 Ch also powers the [Ecto ClickHouse adapter](https://github.com/plausible/ecto_ch).
-Have a suggestion? Share it in the [feedback thread](https://github.com/plausible/ch/issues/82).
 
 ## Installation
 
