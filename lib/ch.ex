@@ -110,9 +110,6 @@ defmodule Ch do
   @query_schema NimbleOptions.new!(@common_options ++ query_options)
   @query_option_keys Keyword.keys(@query_schema.schema)
 
-  @typedoc "Options shared by `start_link/1` and `query/4`."
-  @type common_option :: unquote(NimbleOptions.option_typespec(@common_options))
-
   @typedoc "Options for starting the connection pool. See `start_link/1`."
   @type start_option ::
           unquote(NimbleOptions.option_typespec(@start_schema))
@@ -218,6 +215,7 @@ defmodule Ch do
       iex> Ch.validate_start_options(ch_opts)
       {:ok, [hostname: "localhost"]}
   """
+  @doc since: "0.10.0"
   @spec validate_start_options(Keyword.t()) ::
           {:ok, [start_option]} | {:error, %ArgumentError{}}
   def validate_start_options(opts) do
@@ -230,6 +228,7 @@ defmodule Ch do
       iex> Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
       [hostname: "localhost"]
   """
+  @doc since: "0.10.0"
   @spec start_option_keys :: [atom]
   def start_option_keys, do: @start_option_keys
 
@@ -249,6 +248,7 @@ defmodule Ch do
       iex> Ch.validate_query_options(ch_opts)
       {:ok, [decode: false]}
   """
+  @doc since: "0.10.0"
   @spec validate_query_options(Keyword.t()) ::
           {:ok, [query_option]} | {:error, %ArgumentError{}}
   def validate_query_options(opts) do
@@ -261,6 +261,7 @@ defmodule Ch do
       iex> Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
       [decode: false]
   """
+  @doc since: "0.10.0"
   @spec query_option_keys :: [atom]
   def query_option_keys, do: @query_option_keys
 

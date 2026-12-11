@@ -22,6 +22,7 @@ defmodule Ch.Error do
   @doc """
   Returns the query ID sent in the ClickHouse response, or `nil` if absent.
   """
+  @doc since: "0.10.0"
   @spec query_id(t) :: String.t() | nil
   def query_id(%__MODULE__{headers: headers}) do
     case List.keyfind(headers || [], "x-clickhouse-query-id", 0) do
