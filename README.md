@@ -366,10 +366,12 @@ Ch.query!(pid, sql, inserted_rows, types: ["Nullable(UInt8)", "Nullable(UInt8)",
 ### UTF-8 in RowBinary
 
 A ClickHouse [`String`](https://clickhouse.com/docs/en/sql-reference/data-types/string)
-can hold arbitrary bytes. When Ch decodes the column, it replaces invalid UTF-8
-sequences with `�` (U+FFFD), much like ClickHouse's
-[`toValidUTF8` function](https://clickhouse.com/docs/en/sql-reference/functions/string-functions#tovalidutf8)
-and [JSON format](https://clickhouse.com/docs/en/interfaces/formats#json).
+can hold arbitrary bytes. Ch preserves raw bytes when encoding and decoding
+`String` columns without UTF-8 validation or replacement.
+
+If you need valid UTF-8 strings (for example, before JSON encoding), sanitize
+values in Elixir with `String.replace_invalid/1` (Elixir 1.16+) or in SQL with ClickHouse's
+[`toValidUTF8` function](https://clickhouse.com/docs/en/sql-reference/functions/string-functions#tovalidutf8):
 
 ```elixir
 {:ok, pid} = Ch.start_link()
@@ -377,30 +379,20 @@ and [JSON format](https://clickhouse.com/docs/en/interfaces/formats#json).
 Ch.query!(pid, "CREATE TABLE ch_utf8(str String) ENGINE Memory")
 
 bin = "\x61\xF0\x80\x80\x80b"
-utf8 = "a�b"
 
 %Ch.Result{num_rows: 1} =
   Ch.query!(pid, "INSERT INTO ch_utf8(str) FORMAT RowBinary", [[bin]], types: ["String"])
 
-%Ch.Result{rows: [[^utf8]]} =
+%Ch.Result{rows: [[^bin]]} =
   Ch.query!(pid, "SELECT * FROM ch_utf8")
 
-%Ch.Result{rows: %{"data" => [[^utf8]]}} =
-  pid
-  |> Ch.query!("SELECT * FROM ch_utf8", [], format: "JSONCompact")
-  |> Map.update!(:rows, &Jason.decode!/1)
-```
-
-Use the `:binary` type to read the raw bytes and skip UTF-8 validation.
-
-```elixir
-%Ch.Result{rows: [[^bin]]} =
-  Ch.query!(pid, "SELECT * FROM ch_utf8", [], types: [:binary])
+%Ch.Result{rows: [["a�b"]]} =
+  Ch.query!(pid, "SELECT toValidUTF8(str) FROM ch_utf8")
 ```
 
 ### Binary references in RowBinary
 
-Decoded `FixedString` and raw `:binary` values can share the response buffer. A
+Decoded `String` and `FixedString` values can share the response buffer. A
 single retained value can keep the entire buffer alive after you discard the
 result or stream chunk.
 
