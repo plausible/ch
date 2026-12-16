@@ -2,48 +2,128 @@ defmodule Ch do
   @moduledoc "Minimal HTTP ClickHouse client."
   alias Ch.{Connection, Query, Result}
 
-  @typedoc """
-  Options shared by both connection startup and query execution.
+  @common_options [
+    database: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      doc:
+        "ClickHouse database. Queries inherit the connection database, which defaults to the server default."
+    ],
+    username: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      doc: "ClickHouse username."
+    ],
+    password: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      redact: true,
+      doc: "ClickHouse user password."
+    ],
+    settings: [
+      type: :keyword_list,
+      type_spec: quote(do: Keyword.t()),
+      type_doc: "`t:Keyword.t/0`",
+      doc: "ClickHouse settings. Query settings override connection defaults."
+    ]
+  ]
 
-  * `:database` - Database, defaults to `"default"`
-  * `:username` - Username
-  * `:password` - User password
-  * `:settings` - Keyword list of ClickHouse settings
-  * `:timeout` - Timeout in milliseconds for each HTTP receive, defaulting to
-    `15_000` at pool startup. DBConnection separately allows `15_000` ms by
-    default per attempt to acquire and use a pooled connection. Pass `:timeout`
-    to `query/4` or `query!/4` to override the HTTP receive timeout and, when
-    querying a pool, the DBConnection timeout.
-  """
-  @type common_option ::
-          {:database, String.t()}
-          | {:username, String.t()}
-          | {:password, String.t()}
-          | {:settings, Keyword.t()}
-          | {:timeout, timeout}
+  start_options = [
+    scheme: [
+      type: {:in, ["http", "https"]},
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      doc: ~s(HTTP scheme, either `"http"` or `"https"`. Defaults to `"http"`.)
+    ],
+    hostname: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      type_doc: "`t:String.t/0`",
+      doc: ~s(Server hostname. Defaults to `"localhost"`.)
+    ],
+    port: [
+      type: {:in, 1..65535},
+      type_spec: quote(do: :inet.port_number()),
+      type_doc: "`t::inet.port_number/0`",
+      doc: "HTTP port. Defaults to `8123`."
+    ],
+    transport_opts: [
+      type: :any,
+      type_spec: quote(do: [:gen_tcp.connect_option() | :ssl.tls_client_option()]),
+      type_doc: "list of `t::gen_tcp.connect_option/0` or `t::ssl.tls_client_option/0`",
+      doc: "Options for the underlying transport. See `Mint.HTTP1.connect/4`."
+    ],
+    timeout: [
+      type: :timeout,
+      type_spec: quote(do: timeout()),
+      type_doc: "`t:timeout/0`",
+      doc: """
+      Total time in milliseconds to wait for the HTTP response to the startup handshake or an idle ping.
+      Defaults to `15_000` per response.
+      """
+    ]
+  ]
 
-  @typedoc """
-  Options for starting the connection pool.
+  @start_options @common_options ++ start_options
+  @start_schema NimbleOptions.new!(@start_options)
+  @start_option_keys Keyword.keys(@start_schema.schema)
 
-  Includes all keys from `t:common_option/0` and `t:DBConnection.start_option/0` plus:
+  query_options = [
+    command: [
+      type: {:custom, __MODULE__, :validate_command_option, []},
+      type_spec: quote(do: Ch.Query.command()),
+      type_doc: "`t:Ch.Query.command/0`",
+      doc: "SQL command tag. Ch detects it from the statement when omitted."
+    ],
+    headers: [
+      type: {:list, {:tuple, [:string, :string]}},
+      type_spec: quote(do: Mint.Types.headers()),
+      type_doc: "`t:Mint.Types.headers/0`",
+      redact: true,
+      doc: "Custom HTTP headers for the request."
+    ],
+    format: [
+      type: :string,
+      type_spec: quote(do: String.t()),
+      doc: "Custom ClickHouse response format."
+    ],
+    types: [
+      type: {:list, :any},
+      type_spec: quote(do: [String.t() | atom() | tuple()]),
+      doc: "Column types for RowBinary encoding or decoding."
+    ],
+    names: [
+      type: {:list, :any},
+      type_spec: quote(do: [iodata()]),
+      doc: "Column names for a RowBinaryWithNamesAndTypes INSERT. Requires matching `:types`."
+    ],
+    decode: [type: :boolean, doc: "Whether to decode the response. Defaults to `true`."],
+    multipart: [
+      type: :boolean,
+      doc: "Whether to send the query as multipart/form-data. Defaults to `false`."
+    ]
+  ]
 
-  * `:scheme` - HTTP scheme, defaults to `"http"`
-  * `:hostname` - server hostname, defaults to `"localhost"`
-  * `:port` - HTTP port, defaults to `8123`
-  * `:transport_opts` - options to be given to the transport being used. See `Mint.HTTP1.connect/4` for more info
-  """
+  @query_schema NimbleOptions.new!(@common_options ++ query_options)
+  @query_option_keys Keyword.keys(@query_schema.schema)
+
+  @typedoc "Options for starting the connection pool. See `start_link/1`."
   @type start_option ::
-          common_option
-          | {:scheme, String.t()}
-          | {:hostname, String.t()}
-          | {:port, :inet.port_number()}
-          | {:transport_opts, [:gen_tcp.connect_option() | :ssl.tls_client_option()]}
+          unquote(NimbleOptions.option_typespec(@start_schema))
           | DBConnection.start_option()
 
   @doc """
-  Start the connection pool process.
+  Starts a connection pool.
 
-  See `t:start_option/0` for available options.
+  ## Options
+
+  #{NimbleOptions.docs(@start_schema)}
+
+  You can also pass `t:DBConnection.start_option/0` options. Use
+  `validate_start_options/1` to check Ch options before starting the pool.
   """
   @doc since: "0.1.0"
   @spec start_link([start_option]) :: GenServer.on_start()
@@ -54,7 +134,7 @@ defmodule Ch do
   @doc """
   Returns a supervisor child specification for a connection pool.
 
-  See `t:start_option/0` for supported options.
+  Pass the same options you would give to `start_link/1`.
   """
   @doc since: "0.1.0"
   @spec child_spec([start_option]) :: :supervisor.child_spec()
@@ -65,36 +145,25 @@ defmodule Ch do
   @typedoc """
   Options for executing a query.
 
-  Includes all keys from `t:common_option/0` and `t:DBConnection.connection_option/0` plus:
+  #{NimbleOptions.docs(@query_schema)}
 
-  * `:command` - Command tag for the query
-  * `:headers` - Custom HTTP headers for the request
-  * `:format` - Custom response format for the request
-  * `:decode` - Whether to automatically decode the response
-  * `:multipart` - Whether to send the query as multipart/form-data
+  Also accepts `t:DBConnection.connection_option/0`.
   """
   @type query_option ::
-          common_option
-          | {:command, Ch.Query.command()}
-          | {:headers, [{String.t(), String.t()}]}
-          | {:format, String.t()}
-          | {:types, [String.t() | atom | tuple]}
-          # TODO remove
-          | {:encode, boolean}
-          | {:decode, boolean}
-          | {:multipart, boolean}
+          unquote(NimbleOptions.option_typespec(@query_schema))
           | DBConnection.connection_option()
 
   @doc """
-  Runs a query and returns the result as `{:ok, %Ch.Result{}}` or
-  `{:error, Exception.t()}` if there was a database error.
+  Runs a query and returns `{:ok, %Ch.Result{}}` on success or
+  `{:error, Exception.t()}` on failure.
 
-  See `t:query_option/0` for available options.
+  See `t:query_option/0` for available options. Use `validate_query_options/1`
+  to check Ch options before running the query.
   """
   @doc since: "0.1.0"
   @spec query(DBConnection.conn(), iodata, params, [query_option]) ::
           {:ok, Result.t()} | {:error, Exception.t()}
-        when params: map | [term] | [row :: [term]] | iodata | Enumerable.t()
+        when params: map | [term] | [row :: [term]]
   def query(conn, statement, params \\ [], opts \\ []) do
     query = Query.build(statement, opts)
 
@@ -104,12 +173,13 @@ defmodule Ch do
   end
 
   @doc """
-  Runs a query and returns the result or raises `Ch.Error` if
-  there was an error. See `query/4`.
+  Runs a query and returns the result directly. If the query fails, this function
+  raises the exception that `query/4` would return, such as `Ch.Error` for a
+  ClickHouse error response.
   """
   @doc since: "0.1.0"
   @spec query!(DBConnection.conn(), iodata, params, [query_option]) :: Result.t()
-        when params: map | [term] | [row :: [term]] | iodata | Enumerable.t()
+        when params: map | [term] | [row :: [term]]
   def query!(conn, statement, params \\ [], opts \\ []) do
     query = Query.build(statement, opts)
     DBConnection.execute!(conn, query, params, opts)
@@ -127,6 +197,92 @@ defmodule Ch do
   @spec run(DBConnection.conn(), (DBConnection.t() -> any), Keyword.t()) :: any
   def run(conn, f, opts \\ []) when is_function(f, 1) do
     DBConnection.run(conn, f, opts)
+  end
+
+  @doc """
+  Validates Ch startup options.
+
+  Returns `{:ok, validated_options}` or `{:error, %ArgumentError{}}` with a message
+  describing the validation failure.
+
+  Pass a keyword list containing only Ch startup options. To check the Ch keys
+  in a list that also includes DBConnection or custom pool options, use
+  `Keyword.take/2` with `start_option_keys/0`. Pass the full list to
+  `start_link/1` or `child_spec/1`.
+
+      iex> ch_opts = Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
+      [hostname: "localhost"]
+      iex> Ch.validate_start_options(ch_opts)
+      {:ok, [hostname: "localhost"]}
+  """
+  @doc since: "0.10.0"
+  @spec validate_start_options(Keyword.t()) ::
+          {:ok, [start_option]} | {:error, %ArgumentError{}}
+  def validate_start_options(opts) do
+    validate_options(opts, @start_schema)
+  end
+
+  @doc """
+  Returns the option keys accepted by `validate_start_options/1`.
+
+      iex> Keyword.take([hostname: "localhost", pool_size: 5], Ch.start_option_keys())
+      [hostname: "localhost"]
+  """
+  @doc since: "0.10.0"
+  @spec start_option_keys :: [atom]
+  def start_option_keys, do: @start_option_keys
+
+  @doc """
+  Validates Ch query and stream options.
+
+  Returns `{:ok, validated_options}` or `{:error, %ArgumentError{}}` with a message
+  describing the validation failure.
+
+  Pass a keyword list containing only Ch query options. To check the Ch keys in
+  a list that also includes DBConnection options, use `Keyword.take/2` with the
+  keys returned by `query_option_keys/0`. Pass the full list when running the
+  query or stream.
+
+      iex> ch_opts = Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
+      [decode: false]
+      iex> Ch.validate_query_options(ch_opts)
+      {:ok, [decode: false]}
+  """
+  @doc since: "0.10.0"
+  @spec validate_query_options(Keyword.t()) ::
+          {:ok, [query_option]} | {:error, %ArgumentError{}}
+  def validate_query_options(opts) do
+    validate_options(opts, @query_schema)
+  end
+
+  @doc """
+  Returns the option keys accepted by `validate_query_options/1`.
+
+      iex> Keyword.take([decode: false, timeout: 5_000], Ch.query_option_keys())
+      [decode: false]
+  """
+  @doc since: "0.10.0"
+  @spec query_option_keys :: [atom]
+  def query_option_keys, do: @query_option_keys
+
+  defp validate_options(opts, schema) do
+    if Keyword.keyword?(opts) do
+      case NimbleOptions.validate(opts, schema) do
+        {:ok, validated} -> {:ok, validated}
+        {:error, error} -> {:error, ArgumentError.exception(Exception.message(error))}
+      end
+    else
+      {:error, ArgumentError.exception("expected options to be a keyword list")}
+    end
+  end
+
+  @doc false
+  def validate_command_option(command) do
+    if is_atom(command) and not is_nil(command) do
+      {:ok, command}
+    else
+      {:error, "expected a non-nil atom"}
+    end
   end
 
   if Code.ensure_loaded?(Ecto.ParameterizedType) do
@@ -212,7 +368,7 @@ defmodule Ch do
     def cast(value, {:datetime64, _p, _tz}), do: Ecto.Type.cast(:utc_datetime_usec, value)
     def cast(value, {:fixed_string, _s}), do: Ecto.Type.cast(:string, value)
     def cast(value, :json), do: Ecto.Type.cast(:map, value)
-    def cast(value, {:json, _opts}), do: Ecto.Type.cast(:map, value)
+    def cast(value, {:json, _opts}), do: cast(value, :json)
     def cast(value, :dynamic), do: {:ok, value}
 
     for size <- [8, 16, 32, 64] do

@@ -46,9 +46,7 @@ defmodule Ch.TimeIntegrationTest do
     types = ["Time", "Time64(0)", "Time64(3)", "Time64(6)"]
     rowbinary = Ch.RowBinary.encode_rows(rows, types)
 
-    Ch.query!(pool, "INSERT INTO time_integration_rowbinary FORMAT RowBinary", rowbinary,
-      encode: false
-    )
+    Ch.query!(pool, ["INSERT INTO time_integration_rowbinary FORMAT RowBinary", ?\n, rowbinary])
 
     assert Ch.query!(pool, "SELECT * FROM time_integration_rowbinary ORDER BY t").rows == [
              [~T[00:00:00], ~T[00:00:00], ~T[00:00:00.987], ~T[00:00:00.987654]],

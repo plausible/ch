@@ -93,15 +93,19 @@ defmodule Ch.JSONEctoChTest do
     types = Ch.RowBinary.encoding_types(ecto_ch_types(Event, header))
     chunks = [[[4, %{"x" => 1}]], [[5, %{"y" => "z"}]]]
 
-    # ecto_ch: Ecto.Adapters.ClickHouse.Schema.do_insert_stream/7
-    stream =
-      Stream.concat(
-        [Ch.RowBinary.encode_names_and_types(names(Event), types)],
-        Stream.map(chunks, &Ch.RowBinary._encode_rows(&1, types))
-      )
+    header = Ch.RowBinary.encode_names_and_types(names(Event), types)
 
+    encoded =
+      Stream.map(chunks, &Ch.RowBinary._encode_rows(&1, types))
+
+    # ecto_ch: Ecto.Adapters.ClickHouse.Schema.do_insert_stream/7
     assert %{num_rows: 2} =
-             Ch.query!(conn, @insert_events, stream, command: :insert, encode: false)
+             DBConnection.run(conn, fn conn ->
+               Enum.into(
+                 Stream.concat([header], encoded),
+                 Ch.stream(conn, [@insert_events, ?\n], [], [])
+               )
+             end)
 
     assert Ch.query!(conn, "SELECT id, payload FROM ch_json_events ORDER BY id").rows == [
              [4, %{"a" => %{"b" => 0}, "x" => 1}],

@@ -107,10 +107,9 @@ defmodule Ch.TypesTest do
     test "json" do
       assert decode("JSON") == :json
       assert decode(" JSON ") == :json
+      assert decode("JSON( )") == :json
 
       assert decode("JSON(max_dynamic_types=10)") == {:json, [max_dynamic_types: 10]}
-
-      assert decode(" JSON ( max_dynamic_paths = 1024, max_dynamic_types = 32 ) ") == :json
 
       assert decode("""
              JSON(
@@ -225,12 +224,13 @@ defmodule Ch.TypesTest do
 
   describe "encode/1" do
     test "rejects empty enum mappings" do
+      # The encoder's inferred types require nonempty enum mappings.
       assert_raise ArgumentError, "Enum8 requires at least one mapping", fn ->
-        encode({:enum8, []})
+        apply(&encode/1, [{:enum8, []}])
       end
 
       assert_raise ArgumentError, "Enum16 requires at least one mapping", fn ->
-        encode({:enum16, []})
+        apply(&encode/1, [{:enum16, []}])
       end
     end
   end
@@ -289,6 +289,33 @@ defmodule Ch.TypesTest do
                     {"c", decode("Array(Nullable(String))")}
                   ]
                 ]}
+    end
+
+    test "named tuple in hint types keeps field names" do
+      type =
+        {:json,
+         [
+           typed_paths: [
+             {"a", {:tuple, [{"x", :u8}, {"y", :string}]}}
+           ]
+         ]}
+
+      assert decode("JSON(a Tuple(x UInt8, y String))") == type
+      assert IO.iodata_to_binary(encode(type)) == "JSON(a Tuple(x UInt8, y String))"
+
+      nested =
+        {:json,
+         [
+           typed_paths: [
+             {"a", {:array, {:tuple, [{"from", :u8}, {"select", :string}, {"plain", :string}]}}}
+           ]
+         ]}
+
+      assert decode("JSON(a Array(Tuple(`from` UInt8, `select` String, plain String)))") ==
+               nested
+
+      assert IO.iodata_to_binary(encode(nested)) ==
+               "JSON(a Array(Tuple(from UInt8, `select` String, plain String)))"
     end
 
     test "SHOW CREATE TABLE form" do

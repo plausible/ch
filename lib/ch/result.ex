@@ -1,27 +1,27 @@
 defmodule Ch.Result do
   @moduledoc """
-  Result struct returned from any successful query.
+  The result of a successful query.
   """
 
   defstruct [:command, :num_rows, :columns, :types, :rows, :headers, :data]
 
   @typedoc """
-  The Result struct.
-
   ## Fields
 
-    * `:command` - An atom of the query command, for example: `:select`, `:insert`
-    * `:columns` - A list of column names
-    * `:types` - ClickHouse type names as strings in column order for decoded `RowBinaryWithNamesAndTypes` responses, or `nil` otherwise
-    * `:rows` - A list of lists (each inner list corresponding to a row, each element in the inner list corresponds to a column)
-    * `:num_rows` - The number of fetched or affected rows
-    * `:headers` - The HTTP response headers
-    * `:data` - The raw iodata from the response
+    * `:command` - The query command as an atom such as `:select` or `:insert`.
+    * `:columns` - A list of column names.
+    * `:types` - ClickHouse type names as strings in column order. Available for decoded
+      `RowBinaryWithNamesAndTypes` responses and `nil` otherwise.
+    * `:rows` - Decoded rows as a list of lists, with one value per column. For
+      raw responses this field holds iodata, and for inserts it holds `nil`.
+    * `:num_rows` - The number of fetched or affected rows.
+    * `:headers` - The HTTP response headers.
+    * `:data` - The raw response as iodata, when available.
 
-  For decoded `RowBinaryWithNamesAndTypes` responses, the strings in `:columns`
-  and `:types` are copied from the response buffer. Some binary values in
-  `:rows` can share the backing buffer. Use `:binary.copy/1` on binary values
-  you plan to keep after discarding the result.
+  When Ch decodes a `RowBinaryWithNamesAndTypes` response, it copies the strings in
+  `:columns` and `:types`. Some binary values in `:rows` can share the response
+  buffer, so holding on to one value can keep the entire buffer alive. Use
+  `:binary.copy/1` on values you plan to keep after discarding the result.
   """
   @type t :: %__MODULE__{
           command: Ch.Query.command() | nil,

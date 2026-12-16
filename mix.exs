@@ -2,7 +2,7 @@ defmodule Ch.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/plausible/ch"
-  @version "0.9.4"
+  @version "0.10.0"
 
   def project do
     [
@@ -38,6 +38,7 @@ defmodule Ch.MixProject do
     [
       {:mint, "~> 1.11"},
       {:db_connection, "~> 2.10.1"},
+      {:nimble_options, "~> 1.2"},
       {:jason, "~> 1.0"},
       {:decimal, "~> 3.0"},
       {:ecto, "~> 3.15.0", optional: true},

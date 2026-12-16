@@ -646,6 +646,7 @@ defmodule Ch.QueryTest do
       assert :proplists.get_value("x-clickhouse-format", result.headers) == "CSV"
     end
 
+    @tag capture_log: true
     test "handles ClickHouse 100 Continue response", %{
       conn: conn,
       query_options: query_options

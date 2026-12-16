@@ -1,6 +1,6 @@
 defmodule Ch.Types do
   @moduledoc """
-  Helpers to turn ClickHouse types into Elixir terms for easier processing.
+  Converts between ClickHouse type names and their Elixir representations.
   """
 
   types =
@@ -390,7 +390,11 @@ defmodule Ch.Types do
   end
 
   @doc """
-  Decodes a ClickHouse type into an intermediary Elixir term.
+  Decodes a ClickHouse type name into an Elixir term.
+
+  For `JSON` with options, Ch decodes the options into a normalized keyword
+  list (see `json/1`). `encode/1` renders the canonical type name ClickHouse
+  expects in a `RowBinaryWithNamesAndTypes` insert header.
 
       iex> decode("String")
       :string
@@ -446,6 +450,11 @@ defmodule Ch.Types do
     decode(stack, rest, [{key, [value]} | acc])
   end
 
+  # A decoded JSON hint type leaves the marker on top of the stack.
+  defp decode([:json_hint, {:tag, _} = tag | stack], <<rest::bytes>>, acc) do
+    decode([tag | stack], rest, acc)
+  end
+
   defp decode(stack, <<whitespace, rest::bytes>>, acc) when is_whitespace(whitespace) do
     decode(stack, rest, acc)
   end
@@ -456,12 +465,16 @@ defmodule Ch.Types do
     raise ArgumentError, "unexpected character #{inspect(<<c>>)} in type while decoding"
   end
 
+  defp decode([_, :json_hint, {:tag, _} | _stack], <<c, _::bytes>>, _acc) when c in [?,, ?)] do
+    raise ArgumentError, "unexpected character #{inspect(<<c>>)} in type while decoding"
+  end
+
   defp decode([:json_setting_or_hint | stack], <<?=, rest::bytes>>, acc) do
     decode([:int, {:tag, :setting} | stack], rest, acc)
   end
 
   defp decode([:json_setting_or_hint | stack], <<rest::bytes>>, acc) do
-    decode([:type, {:tag, :typed_paths} | stack], rest, acc)
+    decode([:type, :json_hint, {:tag, :typed_paths} | stack], rest, acc)
   end
 
   defp decode([:json_path | stack], <<rest::bytes>>, acc) do
@@ -503,7 +516,7 @@ defmodule Ch.Types do
 
   defp decode(stack, <<?), rest::bytes>>, acc) do
     [{type, _args}, prev_acc | stack] = close(stack)
-    decode(stack, rest, [build_type(type, acc) | prev_acc])
+    decode(stack, rest, [build_type(type, acc, :json_hint in stack) | prev_acc])
   end
 
   defp decode([:close, {_type, args} | _] = stack, <<?,, rest::bytes>>, acc) do
@@ -520,6 +533,11 @@ defmodule Ch.Types do
 
   defp decode([:int | stack], <<rest::bytes>>, acc) do
     decode_int(rest, stack, acc)
+  end
+
+  defp decode([:identifier | stack], <<?`, rest::bytes>>, acc) do
+    {identifier, rest} = decode_json_quoted(rest, ?`, [])
+    decode(stack, rest, [identifier | acc])
   end
 
   defp decode([:identifier | stack], <<rest::bytes>>, acc) do
@@ -612,6 +630,10 @@ defmodule Ch.Types do
   defp build_type(:dynamic, _max_types), do: :dynamic
   defp build_type(:json, opts), do: normalize_json(:lists.reverse(opts))
 
+  # Tuple field names are part of a JSON hint type, so keep them there.
+  defp build_type(:tuple = t, ts, true), do: {t, build_tuple(ts, true)}
+  defp build_type(type, acc, _), do: build_type(type, acc)
+
   defp build_enum_mapping(mapping) do
     mapping |> :lists.reverse() |> Enum.chunk_every(2) |> Enum.map(fn [k, v] -> {k, v} end)
   end
@@ -621,6 +643,18 @@ defmodule Ch.Types do
   end
 
   defp build_tuple(types), do: :lists.reverse(types)
+
+  defp build_tuple([type, name | rest], true) when is_binary(name) do
+    named_columns(rest, [{name, type}])
+  end
+
+  defp build_tuple(types, true), do: :lists.reverse(types)
+
+  defp named_columns([type, name | rest], acc) when is_binary(name) do
+    named_columns(rest, [{name, type} | acc])
+  end
+
+  defp named_columns([], acc), do: acc
 
   defp named_columns_to_types([type, _name | rest], acc) do
     named_columns_to_types(rest, [type | acc])
@@ -823,7 +857,7 @@ defmodule Ch.Types do
   end
 
   @doc """
-  Encodes a type from Elixir atom / tuple to proper ClickHouse name.
+  Encodes an Elixir atom or tuple as a ClickHouse type name.
 
       iex> encode(:string)
       "String"
@@ -871,7 +905,17 @@ defmodule Ch.Types do
   def encode({:nullable, type}), do: ["Nullable(", encode(type), ?)]
   def encode({:fixed_string, n}), do: ["FixedString(", Integer.to_string(n), ?)]
   def encode({:array, type}), do: ["Array(", encode(type), ?)]
-  def encode({:tuple, types}), do: ["Tuple(", encode_intersperse(types, ", "), ?)]
+
+  def encode({:tuple, types}) do
+    items =
+      Enum.map(types, fn
+        {name, type} when is_binary(name) -> [quote_json_path(name, :skip), ?\s, encode(type)]
+        type -> encode(type)
+      end)
+
+    ["Tuple(", Enum.intersperse(items, ", "), ?)]
+  end
+
   def encode({:variant, types}), do: ["Variant(", encode_intersperse(types, ", "), ?)]
   def encode(:dynamic), do: "Dynamic"
 

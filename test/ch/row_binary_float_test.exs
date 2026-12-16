@@ -104,9 +104,7 @@ defmodule Ch.RowBinaryFloatTest do
 
       rowbinary = RowBinary.encode_rows(rows, ["UInt8", "Float32", "Float64"])
 
-      Ch.query!(pool, "INSERT INTO row_binary_float_property FORMAT RowBinary", rowbinary,
-        encode: false
-      )
+      Ch.query!(pool, ["INSERT INTO row_binary_float_property FORMAT RowBinary", ?\n, rowbinary])
 
       expected =
         rows
@@ -187,9 +185,11 @@ defmodule Ch.RowBinaryFloatTest do
 
     rowbinary = RowBinary.encode_rows(rows, types)
 
-    Ch.query!(pool, "INSERT INTO row_binary_float_representative FORMAT RowBinary", rowbinary,
-      encode: false
-    )
+    Ch.query!(pool, [
+      "INSERT INTO row_binary_float_representative FORMAT RowBinary",
+      ?\n,
+      rowbinary
+    ])
 
     assert Ch.query!(pool, "SELECT * FROM row_binary_float_representative ORDER BY id").rows == [
              [
