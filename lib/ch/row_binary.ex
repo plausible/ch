@@ -109,7 +109,7 @@ defmodule Ch.RowBinary do
             ],
        do: t
 
-  defp encoding_type({:json, _opts} = t), do: t
+  defp encoding_type({:json, _options} = type), do: type
 
   defp encoding_type({:datetime = d, tz}) when is_binary(tz), do: {d, tz}
 
@@ -192,7 +192,7 @@ defmodule Ch.RowBinary do
     end
   end
 
-  def encode({:json, _opts}, json), do: encode(:json, json)
+  def encode({:json, _options}, json), do: encode(:json, json)
 
   def encode(:json, json) do
     # assuming it can be sent as text and not "native" binary JSON
@@ -801,7 +801,7 @@ defmodule Ch.RowBinary do
     decoding_type(Ch.Types.decode(t))
   end
 
-  defp decoding_type({:json, _opts}), do: :json
+  defp decoding_type({:json, _options}), do: :json
 
   defp decoding_type(t)
        when t in [
