@@ -203,9 +203,9 @@ rows = [[0], [1]]
 ### Read and insert JSON columns
 
 Pass Elixir maps for JSON columns. With `FORMAT RowBinary`, use `:json` in the
-`:types` list. For `RowBinaryWithNamesAndTypes`, the type name in the insert
-header must match the column's type exactly, including the order of its options.
-Run `DESCRIBE TABLE` to get the name ClickHouse expects.
+`:types` list. For `RowBinaryWithNamesAndTypes`, the type in the insert header
+must match the column's type and options. Run `DESCRIBE TABLE` to get the type
+ClickHouse expects.
 
 ```console
 $ clickhouse-client
