@@ -8,7 +8,8 @@ defmodule Ch.Query do
     * `:statement` - The SQL statement as `t:iodata/0`.
     * `:command` - The SQL command type, detected by Ch or set explicitly.
     * `:decode` - Whether to decode the response. Defaults to `true`.
-    * `:multipart` - Whether to send the request as `multipart/form-data`. Defaults to `false`.
+    * `:multipart` - Forces `multipart/form-data` encoding for query parameters. Defaults to
+      `false`. Queries with `Ch.ExternalTable` parameters always use multipart.
   """
   @type t :: %__MODULE__{
           statement: iodata,
@@ -99,7 +100,7 @@ end
 
 defimpl DBConnection.Query, for: Ch.Query do
   @dialyzer :no_improper_lists
-  alias Ch.{Query, Result, RowBinary}
+  alias Ch.{ExternalTable, Query, Result, RowBinary}
 
   @spec parse(Query.t(), [Ch.query_option()]) :: Query.t()
   def parse(query, _opts), do: query
@@ -111,7 +112,7 @@ defimpl DBConnection.Query, for: Ch.Query do
   @spec encode(Query.t(), {:stream, term}, [Ch.query_option()]) ::
           {:stream, {[{String.t(), String.t()}], Mint.Types.headers(), iodata}}
   def encode(query, {:stream, params}, opts) do
-    {:stream, encode(query, params, opts)}
+    {:stream, encode_request(query, params, opts, true)}
   end
 
   # stream: insert data chunk or stop
@@ -127,97 +128,132 @@ defimpl DBConnection.Query, for: Ch.Query do
              query_params: [{String.t(), String.t()}],
              body: iodata
 
-  def encode(%Query{command: :insert, statement: statement}, params, opts) do
+  def encode(query, params, opts), do: encode_request(query, params, opts, false)
+
+  defp encode_request(%Query{command: :insert} = query, params, opts, stream?) do
     cond do
       names = Keyword.get(opts, :names) ->
         types = Keyword.fetch!(opts, :types)
         header = RowBinary.encode_names_and_types(names, types)
         data = RowBinary.encode_rows(params, types)
-        {_query_params = [], headers(opts), [statement, ?\n, header | data]}
+        {_query_params = [], headers(opts), [query.statement, ?\n, header | data]}
 
       types = Keyword.get(opts, :types) ->
         data = RowBinary.encode_rows(params, types)
-        {_query_params = [], headers(opts), [statement, ?\n | data]}
+        {_query_params = [], headers(opts), [query.statement, ?\n | data]}
 
       true ->
-        {query_params(params), headers(opts), statement}
+        encode_query(query, params, opts, stream?)
     end
   end
 
-  def encode(%Query{multipart: true, statement: statement}, params, opts) do
+  defp encode_request(query, params, opts, stream?) do
+    encode_query(query, params, opts, stream?)
+  end
+
+  defp encode_query(query, params, opts, stream?) do
+    {pairs, {tables, _by_name}} = query_params(params)
     types = Keyword.get(opts, :types)
     default_format = if types, do: "RowBinary", else: "RowBinaryWithNamesAndTypes"
     format = Keyword.get(opts, :format) || default_format
+    defaults = [{"x-clickhouse-format", format}]
 
+    cond do
+      stream? and tables != [] ->
+        raise ArgumentError,
+              "external tables can't be sent with INSERT data, " <>
+                "use INSERT ... SELECT from an external table instead"
+
+      query.command == :insert and tables == [] ->
+        {pairs, headers(opts), query.statement}
+
+      query.multipart == true or tables != [] ->
+        {query_params, content_type, body} =
+          encode_multipart(query.statement, pairs, is_map(params), Enum.reverse(tables))
+
+        {query_params, headers(opts, defaults ++ [{"content-type", content_type}]), body}
+
+      true ->
+        {pairs, headers(opts, defaults), query.statement}
+    end
+  end
+
+  defp encode_multipart(statement, pairs, named?, tables) do
     boundary = "ChFormBoundary" <> Base.url_encode64(:crypto.strong_rand_bytes(24))
     content_type = "multipart/form-data; boundary=\"#{boundary}\""
     enc_boundary = "--#{boundary}\r\n"
-    multipart = multipart_params(params, enc_boundary)
-    multipart = add_multipart_part(multipart, "query", statement, enc_boundary)
-    multipart = [multipart | "--#{boundary}--\r\n"]
 
-    headers = headers(opts, [{"x-clickhouse-format", format}, {"content-type", content_type}])
+    params =
+      for {key, value} <- pairs do
+        name = if named?, do: URI.encode_www_form(key), else: key
+        multipart_part(enc_boundary, name, value)
+      end
 
-    {_no_query_params = [], headers, multipart}
+    query = multipart_part(enc_boundary, "query", statement)
+
+    # The filename is what makes ClickHouse treat a part as a table rather than a parameter.
+    files =
+      for %ExternalTable{name: name, data: data} <- tables do
+        multipart_part(enc_boundary, name, data, ["; filename=\"", name, "\""])
+      end
+
+    query_params =
+      Enum.flat_map(tables, fn %ExternalTable{name: name, structure: structure, format: format} ->
+        [{name <> "_structure", structure}, {name <> "_format", format}]
+      end)
+
+    {query_params, content_type, [params, query, files, "--#{boundary}--\r\n"]}
   end
 
-  def encode(%Query{statement: statement}, params, opts) do
-    types = Keyword.get(opts, :types)
-    default_format = if types, do: "RowBinary", else: "RowBinaryWithNamesAndTypes"
-    format = Keyword.get(opts, :format) || default_format
-    {query_params(params), headers(opts, [{"x-clickhouse-format", format}]), statement}
-  end
-
-  defp multipart_params(params, boundary) when is_map(params) do
-    multipart_named_params(Map.to_list(params), boundary, [])
-  end
-
-  defp multipart_params(params, boundary) when is_list(params) do
-    multipart_positional_params(params, 0, boundary, [])
-  end
-
-  defp multipart_named_params([{name, value} | params], boundary, acc) do
-    acc =
-      add_multipart_part(
-        acc,
-        "param_" <> URI.encode_www_form(name),
-        encode_param(value),
-        boundary
-      )
-
-    multipart_named_params(params, boundary, acc)
-  end
-
-  defp multipart_named_params([], _boundary, acc), do: acc
-
-  defp multipart_positional_params([value | params], idx, boundary, acc) do
-    acc =
-      add_multipart_part(
-        acc,
-        "param_$" <> Integer.to_string(idx),
-        encode_param(value),
-        boundary
-      )
-
-    multipart_positional_params(params, idx + 1, boundary, acc)
-  end
-
-  defp multipart_positional_params([], _idx, _boundary, acc), do: acc
-
-  @compile inline: [add_multipart_part: 4]
-  defp add_multipart_part(multipart, name, value, boundary) do
-    part = [
+  defp multipart_part(boundary, name, value, filename \\ []) do
+    [
       boundary,
       "content-disposition: form-data; name=\"",
       name,
-      "\"\r\n\r\n",
+      ?",
+      filename,
+      "\r\n\r\n",
       value,
       "\r\n"
     ]
+  end
 
-    case multipart do
-      [] -> part
-      _ -> [multipart | part]
+  defp query_params(params) when is_map(params) do
+    Enum.map_reduce(params, {[], %{}}, fn {key, value}, tables ->
+      query_param("param_#{key}", value, tables)
+    end)
+  end
+
+  defp query_params(params) when is_list(params) do
+    positional_params(params, 0, {[], %{}})
+  end
+
+  defp positional_params([value | rest], idx, tables) do
+    {pair, tables} = query_param("param_$#{idx}", value, tables)
+    {pairs, tables} = positional_params(rest, idx + 1, tables)
+    {[pair | pairs], tables}
+  end
+
+  defp positional_params([], _idx, tables), do: {[], tables}
+
+  defp query_param(key, %ExternalTable{name: name} = table, tables) do
+    {{key, name}, register_table(name, table, tables)}
+  end
+
+  defp query_param(key, value, tables) do
+    {{key, encode_param(value)}, tables}
+  end
+
+  defp register_table(name, table, {tables_rev, by_name} = state) do
+    case Map.fetch(by_name, name) do
+      {:ok, ^table} ->
+        state
+
+      {:ok, _other} ->
+        raise ArgumentError, "duplicate external table name #{inspect(name)}"
+
+      :error ->
+        {[table | tables_rev], Map.put(by_name, name, table)}
     end
   end
 
@@ -284,16 +320,6 @@ defimpl DBConnection.Query, for: Ch.Query do
       {_, value} -> value
       nil = not_found -> not_found
     end
-  end
-
-  defp query_params(params) when is_map(params) do
-    Enum.map(params, fn {k, v} -> {"param_#{k}", encode_param(v)} end)
-  end
-
-  defp query_params(params) when is_list(params) do
-    params
-    |> Enum.with_index()
-    |> Enum.map(fn {v, idx} -> {"param_$#{idx}", encode_param(v)} end)
   end
 
   defp encode_param(n) when is_integer(n), do: Integer.to_string(n)

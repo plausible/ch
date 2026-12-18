@@ -1,6 +1,6 @@
 defmodule Ch.ExternalTableTest do
   use ExUnit.Case, async: true
-  alias Ch.{ExternalTable, RowBinary}
+  alias Ch.{ExternalTable, Query, RowBinary}
 
   describe "new/3" do
     test "encodes a list of rows with RowBinary" do
@@ -108,5 +108,129 @@ defmodule Ch.ExternalTableTest do
 
     assert inspect(table) ==
              ~s(#Ch.ExternalTable<name: "ids", structure: "`_1` UInt64", format: "RowBinary", ...>)
+  end
+
+  describe "encode" do
+    test "sends external tables passed in positional params" do
+      ids = ExternalTable.values(:ids, "UInt8", [1, 2])
+      names = ExternalTable.raw("names", "name String", "CSV", "a\nb\n")
+      sql = "select * from {$0:Identifier}, {$1:Identifier} where id = {$2:UInt8}"
+      query = Query.build(sql)
+
+      {query_params, headers, body} = DBConnection.Query.encode(query, [ids, names, 7], [])
+
+      assert query_params == [
+               {"ids_structure", "`_1` UInt8"},
+               {"ids_format", "RowBinary"},
+               {"names_structure", "name String"},
+               {"names_format", "CSV"}
+             ]
+
+      assert IO.iodata_to_binary(body) ==
+               multipart_body(headers, [
+                 {~s[name="param_$0"], "ids"},
+                 {~s[name="param_$1"], "names"},
+                 {~s[name="param_$2"], "7"},
+                 {~s[name="query"], sql},
+                 {~s[name="ids"; filename="ids"], <<1, 2>>},
+                 {~s[name="names"; filename="names"], "a\nb\n"}
+               ])
+    end
+
+    test "sends external tables passed in named params (string and atom keys)" do
+      ids = ExternalTable.values(:ids, "UInt8", [1, 2])
+      sql = "select * from t where id in {ids:Identifier}"
+      query = Query.build(sql)
+
+      for params <- [%{"ids" => ids}, %{ids: ids}] do
+        {query_params, headers, body} = DBConnection.Query.encode(query, params, [])
+
+        assert query_params == [
+                 {"ids_structure", "`_1` UInt8"},
+                 {"ids_format", "RowBinary"}
+               ]
+
+        assert IO.iodata_to_binary(body) ==
+                 multipart_body(headers, [
+                   {~s[name="param_ids"], "ids"},
+                   {~s[name="query"], sql},
+                   {~s[name="ids"; filename="ids"], <<1, 2>>}
+                 ])
+      end
+    end
+
+    test "deduplicates an external table referenced multiple times" do
+      ids = ExternalTable.values(:ids, "UInt8", [1, 2])
+      sql = "select * from t where a in {$0:Identifier} or b in {$1:Identifier}"
+      query = Query.build(sql)
+
+      {query_params, headers, body} = DBConnection.Query.encode(query, [ids, ids], [])
+
+      assert query_params == [
+               {"ids_structure", "`_1` UInt8"},
+               {"ids_format", "RowBinary"}
+             ]
+
+      assert IO.iodata_to_binary(body) ==
+               multipart_body(headers, [
+                 {~s[name="param_$0"], "ids"},
+                 {~s[name="param_$1"], "ids"},
+                 {~s[name="query"], sql},
+                 {~s[name="ids"; filename="ids"], <<1, 2>>}
+               ])
+    end
+
+    test "raises on duplicate table names with different data" do
+      t1 = ExternalTable.values(:ids, "UInt8", [1])
+      t2 = ExternalTable.values(:ids, "UInt8", [2])
+
+      assert_raise ArgumentError, ~r/duplicate external table name "ids"/, fn ->
+        DBConnection.Query.encode(Query.build("select 1"), [t1, t2], [])
+      end
+    end
+
+    test "sends INSERT ... SELECT with a multipart body" do
+      ids = ExternalTable.values(:ids, "UInt8", [1])
+      sql = "insert into t select _1 from {$0:Identifier}"
+      query = Query.build(sql)
+      assert query.command == :insert
+
+      {query_params, headers, body} = DBConnection.Query.encode(query, [ids], [])
+
+      assert query_params == [
+               {"ids_structure", "`_1` UInt8"},
+               {"ids_format", "RowBinary"}
+             ]
+
+      assert IO.iodata_to_binary(body) ==
+               multipart_body(headers, [
+                 {~s[name="param_$0"], "ids"},
+                 {~s[name="query"], sql},
+                 {~s[name="ids"; filename="ids"], <<1>>}
+               ])
+    end
+
+    test "can't be collected with Collectable Ch.stream" do
+      ids = ExternalTable.values(:ids, "UInt8", [1])
+      query = Query.build("insert into t select _1 from {$0:Identifier}")
+
+      assert_raise ArgumentError, ~r/can't be sent with INSERT data/, fn ->
+        DBConnection.Query.encode(query, {:stream, [ids]}, [])
+      end
+    end
+  end
+
+  defp multipart_body(headers, parts) do
+    {"content-type", "multipart/form-data; boundary=\"" <> boundary} =
+      List.keyfind(headers, "content-type", 0)
+
+    boundary = String.trim_trailing(boundary, "\"")
+
+    parts =
+      Enum.map(parts, fn {disposition, value} ->
+        "--#{boundary}\r\ncontent-disposition: form-data; #{disposition}\r\n\r\n#{value}\r\n"
+      end)
+
+    IO.iodata_to_binary([parts, "--#{boundary}--\r\n"])
   end
 end
