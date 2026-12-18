@@ -220,6 +220,171 @@ defmodule Ch.ExternalTableTest do
     end
   end
 
+  describe "ClickHouse" do
+    setup do
+      {:ok, conn: start_supervised!({Ch, name: MyApp.ChPool, database: Ch.Test.database()})}
+    end
+
+    doctest Ch.ExternalTable
+
+    test "filters by a list of ids", %{conn: conn} do
+      ids = ExternalTable.new(:ids, [id: "UInt64"], Enum.map(1..100_000//2, &[&1]))
+
+      assert %{rows: [[45_000, 2_475_000_000]]} =
+               Ch.query!(
+                 conn,
+                 "SELECT count(), sum(number) FROM numbers({n:UInt64}) WHERE number > {min:UInt64} AND number IN {ids:Identifier}",
+                 %{"n" => 1_000_000, "min" => 10_000, "ids" => ids}
+               )
+    end
+
+    @tag :slow
+    test "filters by a million ids", %{conn: conn} do
+      ids = ExternalTable.values(:ids, "UInt64", Enum.to_list(1..2_000_000//2))
+
+      assert %{rows: [[1_000_000]]} =
+               Ch.query!(
+                 conn,
+                 "SELECT count() FROM numbers(3000000) WHERE number IN {$0:Identifier}",
+                 [ids]
+               )
+    end
+
+    test "empty table", %{conn: conn} do
+      ids = ExternalTable.new(:ids, [id: "UInt64"], [])
+
+      assert %{rows: [[0]]} =
+               Ch.query!(
+                 conn,
+                 "SELECT count() FROM numbers(10) WHERE number IN {$0:Identifier}",
+                 [ids]
+               )
+    end
+
+    test "joins multiple tables", %{conn: conn} do
+      users = ExternalTable.new(:users, [id: "UInt32", name: "String"], [[1, "ann"], [2, "bob"]])
+
+      visits =
+        ExternalTable.new(:visits, [user_id: "UInt32", page: "String"], [
+          [1, "/a"],
+          [2, "/b"],
+          [1, "/c"],
+          [3, "/d"]
+        ])
+
+      assert %{rows: [["ann", ["/a", "/c"]], ["bob", ["/b"]]]} =
+               Ch.query!(
+                 conn,
+                 """
+                 SELECT u.name, arraySort(groupArray(v.page))
+                 FROM {visits:Identifier} AS v JOIN {users:Identifier} AS u ON u.id = v.user_id
+                 GROUP BY u.name ORDER BY u.name
+                 """,
+                 %{"users" => users, "visits" => visits}
+               )
+    end
+
+    test "raw CSV", %{conn: conn} do
+      csv = "1,\"hello, world\"\n2,\"bye\"\n"
+
+      table = ExternalTable.raw(:t, "id UInt8, s String", "CSV", csv)
+
+      assert %{rows: [[1, "hello, world"], [2, "bye"]]} =
+               Ch.query!(conn, "SELECT * FROM {$0:Identifier} ORDER BY id", [table])
+    end
+
+    test "external tables always use multipart, even with multipart: false", %{conn: conn} do
+      ids = ExternalTable.values(:ids, "UInt64", [1])
+
+      assert %{rows: [[1]]} =
+               Ch.query!(conn, "SELECT * FROM {$0:Identifier}", [ids], multipart: false)
+    end
+
+    test "INSERT ... SELECT from an external table", %{conn: conn} do
+      table = "external_insert_#{System.unique_integer([:positive])}"
+      Ch.query!(conn, "CREATE TABLE #{table}(id UInt64, s String) ENGINE Memory")
+      on_exit(fn -> Ch.Test.query("DROP TABLE #{table}") end)
+
+      rows = ExternalTable.new(:rows, [id: "UInt64", s: "String"], [[1, "a"], [2, "b"]])
+
+      Ch.query!(
+        conn,
+        "INSERT INTO {table:Identifier} SELECT id, concat(s, {suffix:String}) FROM {rows:Identifier}",
+        %{"table" => table, "suffix" => "!", "rows" => rows}
+      )
+
+      assert %{rows: [[1, "a!"], [2, "b!"]]} =
+               Ch.query!(conn, "SELECT * FROM #{table} ORDER BY id")
+    end
+
+    test "quoted column names", %{conn: conn} do
+      table = ExternalTable.new(:t, [{"my id", "UInt8"}, {"a`b", "String"}], [[1, "x"]])
+
+      assert %{columns: ["my id", "a`b"], rows: [[1, "x"]]} =
+               Ch.query!(conn, "SELECT * FROM {$0:Identifier}", [table])
+    end
+
+    test "Collectable Ch.stream with external table raises before sending", %{conn: conn} do
+      table = "external_insert_data_#{System.unique_integer([:positive])}"
+      Ch.query!(conn, "CREATE TABLE #{table}(id UInt8) ENGINE Memory")
+      on_exit(fn -> Ch.Test.query("DROP TABLE #{table}") end)
+      ids = ExternalTable.values(:ids, "UInt8", [1])
+
+      assert_raise ArgumentError, fn ->
+        DBConnection.run(conn, fn conn ->
+          Enum.into(
+            [<<3>>],
+            Ch.stream(conn, "INSERT INTO #{table} FORMAT RowBinary", [ids])
+          )
+        end)
+      end
+
+      assert %{rows: []} = Ch.query!(conn, "SELECT * FROM #{table}")
+    end
+
+    test "hides a real table with the same name", %{conn: conn} do
+      table = "external_hidden_#{System.unique_integer([:positive])}"
+      Ch.query!(conn, "CREATE TABLE #{table}(id UInt64) ENGINE Memory")
+      on_exit(fn -> Ch.Test.query("DROP TABLE #{table}") end)
+      Ch.query!(conn, "INSERT INTO #{table} VALUES (1)")
+
+      external = ExternalTable.new(table, [id: "UInt64"], [[2]])
+
+      assert %{rows: [[2]]} =
+               Ch.query!(conn, "SELECT * FROM {$0:Identifier}", [external])
+
+      assert %{rows: [[1]]} = Ch.query!(conn, "SELECT * FROM #{table}")
+    end
+
+    test "reuses the same external table across multiple params", %{conn: conn} do
+      ids = ExternalTable.values(:ids, "UInt64", [1, 3])
+
+      assert %{rows: [[1], [3], [6], [8]]} =
+               Ch.query!(
+                 conn,
+                 """
+                 SELECT number FROM numbers(10)
+                 WHERE number IN {$0:Identifier} OR number - 5 IN {$1:Identifier}
+                 ORDER BY number
+                 """,
+                 [ids, ids]
+               )
+    end
+
+    test "Ch.stream", %{conn: conn} do
+      ids = ExternalTable.values(:ids, "UInt64", [1, 2, 3])
+
+      rows =
+        DBConnection.run(conn, fn conn ->
+          conn
+          |> Ch.stream("SELECT _1 * 2 FROM {$0:Identifier} ORDER BY _1", [ids])
+          |> Enum.flat_map(& &1.rows)
+        end)
+
+      assert rows == [[2], [4], [6]]
+    end
+  end
+
   defp multipart_body(headers, parts) do
     {"content-type", "multipart/form-data; boundary=\"" <> boundary} =
       List.keyfind(headers, "content-type", 0)

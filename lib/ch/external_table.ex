@@ -7,6 +7,27 @@ defmodule Ch.ExternalTable do
   filtering by hundreds of thousands or millions of ids. Such sets are too big for
   query parameters: URL parameters are limited by the maximum URL length and each
   `multipart: true` parameter is limited by the maximum size of a form field.
+
+  Pass external tables as query parameters (referenced with `{name:Identifier}` or
+  `{$0:Identifier}`). ClickHouse makes each table available under its name for the
+  duration of that one query only:
+
+      iex> ids = Ch.ExternalTable.values(:ids, "UInt64", [1, 3, 7])
+      iex> sql = "SELECT count() FROM numbers({n:UInt64}) WHERE number IN {ids:Identifier}"
+      iex> Ch.query!(MyApp.ChPool, sql, %{"ids" => ids, "n" => 5}).rows
+      [[2]]
+
+  Ch sends external tables as files in a `multipart/form-data` request body alongside
+  the other query parameters, even when `multipart: false`.
+
+  The request body can't hold both external tables and INSERT data. To insert the rows of
+  an external table, use `INSERT INTO table SELECT ... FROM {ext:Identifier}`.
+
+  > #### Name collisions {: .warning}
+  >
+  > An external table hides any real table with the same name in the current database,
+  > without an error. Pick names that don't collide with tables the query reads,
+  > or qualify real tables with their database name.
   """
 
   alias Ch.RowBinary
@@ -33,6 +54,13 @@ defmodule Ch.ExternalTable do
 
   `rows` is a list of rows, where each row is a list of column values in the order of
   `columns`. The data is encoded right away.
+
+  ## Examples
+
+      iex> users = Ch.ExternalTable.new(:users, [id: "UInt64", name: "String"], [[1, "ann"], [2, "bob"]])
+      iex> Ch.query!(MyApp.ChPool, "SELECT name FROM {$0:Identifier} ORDER BY id", [users]).rows
+      [["ann"], ["bob"]]
+
   """
   @spec new(atom | String.t(), columns, [[term]]) :: t
   def new(name, [_ | _] = columns, rows) when is_list(rows) do
@@ -53,6 +81,13 @@ defmodule Ch.ExternalTable do
 
   Values are stored in column `_1`. `type` is a ClickHouse type string or `Ch.Types` term.
   The data is encoded right away.
+
+  ## Examples
+
+      iex> ids = Ch.ExternalTable.values(:ids, "UInt64", [1, 2, 3])
+      iex> Ch.query!(MyApp.ChPool, "SELECT sum(_1) FROM {$0:Identifier}", [ids]).rows
+      [[6]]
+
   """
   @spec values(atom | String.t(), column_type, [term]) :: t
   def values(name, type, values)
@@ -75,6 +110,13 @@ defmodule Ch.ExternalTable do
   `"TabSeparated"`, `"RowBinary"`, or `"Parquet"`.
 
   `data` is the encoded data as `t:iodata/0`.
+
+  ## Examples
+
+      iex> ids = Ch.ExternalTable.raw(:ids, "id UInt64", "CSV", "1\\n2\\n3\\n")
+      iex> Ch.query!(MyApp.ChPool, "SELECT id FROM {$0:Identifier} ORDER BY id", [ids]).rows
+      [[1], [2], [3]]
+
   """
   @spec raw(atom | String.t(), String.t(), String.t(), iodata) :: t
   def raw(name, structure, format, data)
