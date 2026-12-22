@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `Ch.RowBinary` now preserves raw bytes when decoding ClickHouse `String` columns instead of replacing invalid UTF-8 sequences with the replacement character. `:binary` remains accepted as an alias for `:string`.
 - Mark the option validation helpers and `Ch.Error.query_id/1` as introduced in v0.10.0. Remove `Ch.common_option/0`. Use `Ch.start_option/0` or `Ch.query_option/0` in typespecs. https://github.com/plausible/ch/pull/501
 
 ## 0.10.0 (2026-12-11)
