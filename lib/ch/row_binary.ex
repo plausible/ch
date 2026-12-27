@@ -784,6 +784,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_rows!(data, types) do
+    unless consumes_bytes?(types), do: raise_schema_without_bytes!(types, data)
     {rows, remaining_data, state} = decode_rows(types, data, [], [], types)
 
     case state do
@@ -805,9 +806,36 @@ defmodule Ch.RowBinary do
   @doc false
   def decode_rows_continue(<<data::bytes>>, types, state) do
     case state do
-      {:cont, types_rest, row} -> decode_rows(types_rest, data, row, [], types)
-      nil -> decode_rows(types, data, [], [], types)
+      {:cont, types_rest, row} ->
+        decode_rows(types_rest, data, row, [], types)
+
+      nil ->
+        cond do
+          consumes_bytes?(types) -> decode_rows(types, data, [], [], types)
+          data == <<>> -> {[], data, nil}
+          true -> raise_schema_without_bytes!(types, data)
+        end
     end
+  end
+
+  # A row of a schema that reads no bytes ends without consuming any data, so
+  # decoding non-empty data with it would never terminate.
+  defp consumes_bytes?(types), do: Enum.any?(types, &consumes_bytes_type?/1)
+
+  # `Nothing`, `Tuple()` and `FixedString(0)` read no bytes.
+  defp consumes_bytes_type?(:nothing), do: false
+  defp consumes_bytes_type?({:fixed_string, 0}), do: false
+  defp consumes_bytes_type?({:tuple, types}), do: consumes_bytes?(types)
+  defp consumes_bytes_type?(_type), do: true
+
+  defp raise_schema_without_bytes!(types, data) do
+    raise ArgumentError, """
+    cannot decode #{byte_size(data)} bytes of RowBinary data with a schema whose rows take no bytes
+
+    Schema: #{inspect(types)}
+
+    Pass the types of the columns in the response, for example `types: ["UInt8"]`.
+    """
   end
 
   @doc false

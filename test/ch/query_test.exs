@@ -573,6 +573,18 @@ defmodule Ch.QueryTest do
                Ch.query!(conn, "SELECT 1", [], Keyword.put(query_options, :decode, false))
     end
 
+    test "empty RowBinary result types", %{conn: conn, query_options: query_options} do
+      query_options = Keyword.put(query_options, :types, [])
+
+      assert {:raised, %ArgumentError{message: message}} =
+               Ch.Test.bounded(fn -> Ch.query(conn, "SELECT 1", [], query_options) end)
+
+      assert message =~
+               "cannot decode 1 bytes of RowBinary data with a schema whose rows take no bytes"
+
+      assert %Ch.Result{rows: [[1]]} = Ch.query!(conn, "SELECT 1", [], types: ["UInt8"])
+    end
+
     test "error struct", %{conn: conn, query_options: query_options} do
       assert {:error, %Ch.Error{}} = Ch.query(conn, "SELECT 123 + 'a'", [], query_options)
     end
