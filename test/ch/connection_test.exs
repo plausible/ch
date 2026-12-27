@@ -74,10 +74,14 @@ defmodule Ch.ConnectionTest do
     assert {:ok, %{num_rows: 1, rows: [[~D[2022-01-01]]]}} =
              parameterize_query(ctx, "select {a:Date32}", %{"a" => ~D[2022-01-01]})
 
-    assert {:ok, %{num_rows: 1, rows: [[~N[2022-01-01 12:00:00]]]}} =
-             parameterize_query(ctx, "select {a:DateTime}", %{"a" => ~N[2022-01-01 12:00:00]})
-
     naive_noon = ~N[2022-01-01 12:00:00]
+
+    # A naive DateTime parameter is parsed in the server timezone, and ClickHouse
+    # returns a bare DateTime as UTC. Shift the expected value like the server does.
+    assert {:ok, %{num_rows: 1, rows: [[naive_datetime]]}} =
+             parameterize_query(ctx, "select {a:DateTime}", %{"a" => naive_noon})
+
+    assert naive_datetime == Ch.Test.to_clickhouse_naive(ctx.conn, naive_noon)
 
     # when the timezone information is provided in the type, we don't need to rely on server timezone
     assert {:ok, %{num_rows: 1, rows: [[bkk_datetime]]}} =
