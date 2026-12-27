@@ -337,12 +337,13 @@ defmodule Ch.QueryTest do
     test "decoded binaries copy behaviour", %{conn: conn, query_options: query_options} do
       text = "hello world"
       assert [[bin]] = Ch.query!(conn, "SELECT {$0:String}", [text], query_options).rows
+      assert bin == text
       assert :binary.referenced_byte_size(bin) == :binary.referenced_byte_size("hello world")
 
       # For OTP 20+ refc binaries up to 64 bytes might be copied during a GC
       text = String.duplicate("hello world", 6)
       assert [[bin]] = Ch.query!(conn, "SELECT {$0:String}", [text], query_options).rows
-      assert :binary.referenced_byte_size(bin) == byte_size(text)
+      assert bin == text
     end
 
     test "encode basic types", %{conn: conn, query_options: query_options} do

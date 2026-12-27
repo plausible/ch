@@ -108,6 +108,7 @@ defmodule Ch.RowBinaryStringTest do
         :binary.copy("a", 16_384),
         <<0>>,
         <<0, 1, 2, 3>>,
+        "\x61\xF0\x80\x80\x80b",
         "/opportunity/category/جوائز-ومسابقات"
       ]
       |> Enum.with_index()
@@ -188,10 +189,12 @@ defmodule Ch.RowBinaryStringTest do
 
   defp small_binary do
     one_of([
+      binary(max_length: 64),
       string(:alphanumeric, max_length: 64),
       member_of([
         <<0>>,
         <<0, 1, 2, 3>>,
+        "\x61\xF0\x80\x80\x80b",
         "/opportunity/category/جوائز-ومسابقات"
       ])
     ])
