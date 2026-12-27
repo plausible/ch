@@ -103,7 +103,8 @@ defmodule Ch do
     decode: [type: :boolean, doc: "Whether to decode the response. Defaults to `true`."],
     multipart: [
       type: :boolean,
-      doc: "Whether to send the query as multipart/form-data. Defaults to `false`."
+      doc:
+        "Forces multipart/form-data encoding for query parameters. Defaults to `false`. Queries containing `Ch.ExternalTable` parameters always use multipart/form-data."
     ]
   ]
 
