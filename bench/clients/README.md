@@ -1,5 +1,7 @@
 # Rerun the ClickHouse client benchmarks
 
+For **plain and Zstd inserts from rows**, use the [controlled suite](../ch-bench/controlled/README.md). It also compares the Logflare Rust pipeline with Ch on raw logs.
+
 [Expanded results](expanded.md) compare Ch, Ch next, Zstandard, Logflare, ReqCH with Explorer, Natch and Pillar. The [original comparison](results.md) backs the three-client numbers in the [Natch discussion](https://github.com/Intellection/natch/commit/ba632034ef280e0db1ef75daf20f77b622ad4572#commitcomment-217938731). No changes to the driver are required.
 
 For Logflare, use the [21-column log comparison](logs/README.md). It runs their synthetic events, Rust mapper and HTTP writer against ClickHouse.

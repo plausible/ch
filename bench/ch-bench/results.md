@@ -1,5 +1,7 @@
 # Ch and the ch-bench clients
 
+**For insert comparisons, use the [controlled results](controlled/README.md).** The older tables below mix compression settings and include prefilled columns or blocks. The Logflare entry here adapts Elixir primitives to pageviews. The [log comparison](controlled/README.md#logflare-logs) exercises its Rust mapper.
+
 **Packing each pageview directly into RowBinary cut Ch’s median insert time from 167 ms to 61 ms.** On this machine that put the prototype close to ch-go at 68 ms. On a single-site read Ch took 5.8 ms, compared with 3.8 ms for ch-go and 5.4 ms for Natch.
 
 These are measurements from one Apple M2 with 8 GB and ClickHouse 26.7.1.1315 in OrbStack. [Rerun the benchmarks](README.md) or inspect the [sample counts, ranges, medians and means](raw/summary.csv). The clients use different interfaces, data structures and compression. Small differences can change with client order, garbage collection or background merges.
@@ -18,7 +20,7 @@ Medians in **milliseconds**. Smaller is better. All clients use the same synthet
 | Ch next + Zstd | 9.82 | 106.46 | — | — |
 | Natch columns | 12.90 | 246.93 | 5.39 | 318.06 |
 | ReqCH + Explorer | 16.21 | 475.13 | 6.50 | 46.36 |
-| Logflare adapter | 24.89 | 362.70 | — | — |
+| Logflare Elixir primitives (adapted) | 24.89 | 362.70 | — | — |
 | Pillar | 37.46 | 1165.67 | 13.02 | 974.24 |
 | ch-go | 5.92 | 68.06 | 3.81 | 26.62 |
 | clickhouse-go | 6.16 | 57.15 | 3.65 | 47.69 |
@@ -35,7 +37,7 @@ Medians in **milliseconds**. Smaller is better. All clients use the same synthet
 
 † The pinned Rust HTTP library discards insert URL settings. ClickHouse queued its ten small requests including warmup. The time includes that wait. All other entries in the table had zero async insert events. The two native Rust clients now set `async_insert=0` on the connection. Their [earlier queued trials](raw/queued.csv) are excluded. No server defaults were changed.
 
-**What work is included?** Inputs are prepared in each API’s preferred shape. Ch encodes ordered lists, Natch starts with columns, ReqCH converts Elixir maps through Explorer and Parquet, and Pillar starts with maps. Logflare uses its actual RowBinary primitives, gzip and HTTP writer with this schema. The C++ client starts with a populated block. Several native clients count rows in typed column blocks. Ch streams decoded lists, Natch returns columns, and ReqCH leaves the result in a DataFrame. See the [same-map Elixir comparison](../clients/expanded.md) for another workload that charges each client for transforming the same input.
+**What work is included?** Inputs are prepared in each API’s preferred shape. Ch encodes ordered lists, Natch starts with columns, ReqCH converts Elixir maps through Explorer and Parquet, and Pillar starts with maps. The adapter applies Logflare’s Elixir RowBinary primitives, gzip and HTTP writer to this schema. The C++ client starts with a populated block. Several native clients count rows in typed column blocks. Ch streams decoded lists, Natch returns columns, and ReqCH leaves the result in a DataFrame. See the [same-map Elixir comparison](../clients/expanded.md) for another workload that charges each client for transforming the same input.
 
 ### What to optimize in Ch
 

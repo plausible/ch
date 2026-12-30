@@ -1,5 +1,7 @@
 # Ch and Logflare on OpenTelemetry logs
 
+For the [matched plain, Zstd and gzip results](../../ch-bench/controlled/README.md#logflare-logs), start with the controlled suite. It runs the Rust mapper on every path. The earlier experiments below also separate the cost of mapping, encoding, compression and upload.
+
 **Starting at raw events, the two gzip paths were close.** For 60,000 logs, Logflare took 968 ms and Ch took 983 ms. At that size, changing from gzip to Zstd on the Ch path saved 304 ms. For already mapped events Ch beat the separate Elixir encoder. Logflare normally skips that intermediate representation.
 
 ## From raw events to a ClickHouse acknowledgement

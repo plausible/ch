@@ -1,5 +1,7 @@
 # Client comparison with identical insert input
 
+**For rankings with compression held constant, see the [pageview and log runs](../ch-bench/controlled/README.md).** This earlier seven-field test includes different compression defaults. Its adapted Logflare entry skips the Rust mapper.
+
 Ch next was the fastest writer for this seven-column fixture. A million Elixir maps took 491 ms, compared with 1,032 ms for Ch. The [encoder experiment](encoder/README.md) separates direct packing from timestamp conversion.
 
 The [rerun guide](README.md) explains the setup and each adapter. These are medians in milliseconds on an Apple M2 with ClickHouse 26.7.1.1315. Lower is better. See the [ranges and sample counts](expanded/summary.csv) and [raw logs](expanded/).
@@ -15,11 +17,11 @@ All variants start with the same atom-keyed Elixir maps, including DateTime valu
 | Ch with Zstandard | 13.64 | 125.88 | 1,147.18 |
 | Ch next with Zstandard | 8.78 | 82.94 | 663.66 |
 | ReqCH via Explorer | 13.02 | 138.12 | 1,698.36 |
-| Logflare adapted writer | 27.08 | 249.28 | 2,458.90 |
+| Logflare Elixir primitives (adapted) | 27.08 | 249.28 | 2,458.90 |
 | Natch row maps | 14.39 | 193.60 | 2,426.35 |
 | Pillar | 49.40 | 504.37 | 5,790.17 |
 
-ReqCH includes building an Explorer DataFrame from the maps and serializing Parquet. Logflare uses its RowBinary functions and gzip HTTP writer with this schema in place of its normal event schema. The [log comparison](logs/README.md) tests Logflare’s 21-column schema and Rust mapper with matching gzip settings. Ch next is specific to the generated values. The [earlier comparison](results.md) also tested prepared lists and columns.
+ReqCH includes building an Explorer DataFrame from the maps and serializing Parquet. The Logflare adapter uses Elixir RowBinary functions and the gzip HTTP writer with this schema. The [log comparison](logs/README.md) tests Logflare’s 21-column schema and Rust mapper with matching gzip settings. Ch next is specific to the generated values. The [earlier comparison](results.md) also tested prepared lists and columns.
 
 ### Zstandard request size
 

@@ -1,6 +1,8 @@
 # Rerun the cross-language comparison
 
-Start with the [pageview results](results.md). The scripts compare Ch with the clients in [ClickHouse/ch-bench](https://github.com/ClickHouse/ch-bench/tree/1c9e8e92fb9684a40a5ff4ac36acce0d2662511f) and the other [Elixir adapters](../clients/README.md). Everything here is benchmark code. The Ch driver is unchanged.
+**For insert rankings, start with the [controlled pageview and log runs](controlled/README.md).** They add [a third patch](03-controlled.patch) before building. The two-patch instructions below reproduce the earlier mixed-compression runs and reads.
+
+See the [earlier pageview results](results.md). The scripts compare Ch with the clients in [ClickHouse/ch-bench](https://github.com/ClickHouse/ch-bench/tree/1c9e8e92fb9684a40a5ff4ac36acce0d2662511f) and the other [Elixir adapters](../clients/README.md). Everything here is benchmark code. The Ch driver is unchanged.
 
 ## Apply the patches
 

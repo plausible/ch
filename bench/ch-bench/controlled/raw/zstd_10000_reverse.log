@@ -1,0 +1,53 @@
+scratch ch_cross_fcc76d40c11e5430
+reference ch_cross_fcc76d40c11e5430 10000 11691113404585042742
+scratch ch_cross_e879ac7e6835ec2d
+ch-next-l1 events-write
+verified ch-next-l1 ch_cross_e879ac7e6835ec2d 100000 6230669603593117724
+median ms 13.992
+dropped ch_cross_e879ac7e6835ec2d
+scratch ch_cross_25121e004120ccde
+ch-l1 events-write
+verified ch-l1 ch_cross_25121e004120ccde 100000 6230669603593117724
+median ms 33.418
+dropped ch_cross_25121e004120ccde
+scratch ch_cross_519f6f1ea625eca9
+req-parquet events-write
+verified req-parquet ch_cross_519f6f1ea625eca9 100000 6230669603593117724
+median ms 32.558
+dropped ch_cross_519f6f1ea625eca9
+scratch ch_cross_22123e77ae250ec6
+req_ch events-write
+verified req_ch ch_cross_22123e77ae250ec6 100000 6230669603593117724
+median ms 20.465
+dropped ch_cross_22123e77ae250ec6
+scratch ch_cross_bb4786a67166f54c
+ch-bulk events-write
+verified ch-bulk ch_cross_bb4786a67166f54c 100000 6230669603593117724
+median ms 18.695
+dropped ch_cross_bb4786a67166f54c
+scratch ch_cross_772b5599b8a6d60a
+ch-next events-write
+verified ch-next ch_cross_772b5599b8a6d60a 100000 6230669603593117724
+median ms 51.032
+dropped ch_cross_772b5599b8a6d60a
+scratch ch_cross_41d5b4a83cd807a1
+ch events-write
+verified ch ch_cross_41d5b4a83cd807a1 100000 6230669603593117724
+median ms 11.435
+dropped ch_cross_41d5b4a83cd807a1
+scratch ch_cross_e05d087ecba336b6
+clickhouse-driver events-write
+verified clickhouse-driver ch_cross_e05d087ecba336b6 100000 6230669603593117724
+median ms 13.428
+dropped ch_cross_e05d087ecba336b6
+scratch ch_cross_8fbcb532df3b64d8
+ch-go events-write
+verified ch-go ch_cross_8fbcb532df3b64d8 100000 6230669603593117724
+median ms 7.444
+dropped ch_cross_8fbcb532df3b64d8
+scratch ch_cross_b64f5e493d5a9a02
+clickhouse-cpp events-write
+verified clickhouse-cpp ch_cross_b64f5e493d5a9a02 100000 6230669603593117724
+median ms 5.305
+dropped ch_cross_b64f5e493d5a9a02
+dropped ch_cross_fcc76d40c11e5430

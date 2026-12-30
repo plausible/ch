@@ -1,7 +1,13 @@
 Code.require_file("load.exs", __DIR__)
 Code.require_file("rows.exs", __DIR__)
 
+Code.require_file("../probes/zstd/insert.exs", __DIR__)
+
+if List.first(System.argv()) == "codecs",
+  do: Code.require_file("controlled_ingester.exs", __DIR__)
+
 defmodule LogBench do
+  @compile {:no_warn_undefined, Logflare.Bench.ControlledIngester}
   alias Logflare.Backends.Adaptor.ClickHouseAdaptor.{Ingester, QueryTemplates}
   alias Logflare.Bench.{ClickHousePipelineData, ClickHouseProcessorRowBinary}
   alias Logflare.Backends.IngestEventQueue
@@ -73,6 +79,59 @@ defmodule LogBench do
     IO.puts("ch_bytes,#{n},#{plain},#{gzip},#{byte_size(zstd(rows))}")
   end
 
+  # Same ETS events and same CPU concurrency. Plain and Zstd need a
+  # benchmark-only sender because upstream fixes the header to gzip.
+  defp matched(c, lf, ch) do
+    for {name, encode, writer, codec} <- [
+          {:lf_rust_plain, lf, :finch, nil},
+          {:lf_rust_zstd, lf, :finch, "zstd"},
+          {:lf_rust_gzip, lf, :finch, "gzip"},
+          {:ch_plain, ch, :ch, nil},
+          {:ch_zstd, ch, :ch, "zstd"},
+          {:ch_gzip, ch, :ch, "gzip"},
+          {:lf_rust_ch_plain, lf, :ch, nil},
+          {:lf_rust_ch_zstd, lf, :ch, "zstd"}
+        ] do
+      {:insert, name,
+       fn ->
+         rows = encode.()
+
+         body =
+           case codec do
+             nil ->
+               IO.iodata_to_binary(rows)
+
+             "gzip" ->
+               Processor.compress_rows(rows)
+
+             "zstd" ->
+               blocks = ZstdBody.blocks(rows, &Function.identity/1, {:bytes, 128 * 1024})
+               ZstdBody.stream(<<>>, blocks, 3, &Enum.to_list/1) |> IO.iodata_to_binary()
+           end
+
+         case {writer, codec} do
+           {:ch, _} ->
+             ch_post(c, body, codec)
+
+           {:finch, "gzip"} ->
+             lf_post(c, body)
+
+           {:finch, _} ->
+             headers = if codec, do: [{"content-encoding", codec}], else: []
+             conn = Keyword.put(c.lf, :bench_headers, headers)
+
+             Logflare.Bench.ControlledIngester.insert_compressed(
+               conn,
+               c.table,
+               :log,
+               body,
+               @settings
+             )
+         end
+       end}
+    end
+  end
+
   defp run_cases(c, n, trials, mode) do
     {compiled, id} = Data.compiled(:log)
     {fused, ^id} = Data.compiled_output(:log)
@@ -85,9 +144,13 @@ defmodule LogBench do
     rows = lf.()
     gzip = Processor.compress_rows(rows)
     plain = IO.iodata_length(rows)
-    compressed = byte_size(zstd(rows))
-    IO.puts("bytes,#{n},#{plain},#{byte_size(gzip)},#{compressed}")
-    ch_sizes(ch.(), plain, n)
+
+    if mode != "codecs" do
+      compressed = byte_size(zstd(rows))
+      IO.puts("bytes,#{n},#{plain},#{byte_size(gzip)},#{compressed}")
+      ch_sizes(ch.(), plain, n)
+    end
+
     :ok = lf_post(c, gzip)
     expected = verify(c, n)
     IO.puts("reference,#{n},#{expected}")
@@ -113,7 +176,13 @@ defmodule LogBench do
       {:insert, :fused_ch_gzip, fn -> ch_post(c, Processor.compress_rows(lf.()), "gzip") end}
     ]
 
-    cases = if mode == "direct", do: base ++ direct, else: base
+    cases =
+      case mode do
+        "direct" -> base ++ direct
+        "codecs" -> matched(c, lf, ch)
+        _ -> base
+      end
+
     measure(c, n, expected, trials, cases)
     :ets.delete(tid)
 
@@ -173,11 +242,12 @@ defmodule LogBench do
 
   def main do
     [mode, n, trials] = System.argv()
-    true = mode in ["direct", "link", "ids_direct", "ids_link"]
+    true = mode in ["direct", "link", "ids_direct", "ids_link", "codecs"]
     server = System.fetch_env!("CH_HOST")
 
     {host, port} =
       case String.replace_prefix(mode, "ids_", "") do
+        "codecs" -> {server, 8123}
         "direct" -> {server, 8123}
         "link" -> {"127.0.0.1", System.fetch_env!("CH_PROXY_PORT") |> String.to_integer()}
       end

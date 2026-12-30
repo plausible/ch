@@ -1,0 +1,877 @@
+diff --git a/build-local.sh b/build-local.sh
+index 06b6ad6..dde3528 100644
+--- a/build-local.sh
++++ b/build-local.sh
+@@ -26,7 +26,7 @@ c++ -std=c++17 -O3 -DNDEBUG -I"$src" -I"$src/contrib/absl" -I"$src/contrib/zstd"
+   -L"$openssl/lib" -lssl -lcrypto -o "$out/cpp"
+ 
+ python3.13 -m venv "$out/venv"
+-"$out/venv/bin/python" -m pip install clickhouse-driver==0.2.11
++"$out/venv/bin/python" -m pip install 'clickhouse-driver[lz4,zstd]==0.2.11' zstd==1.5.7.2 lz4==4.4.5 clickhouse-cityhash==1.0.2.6
+ if [[ ! -f "$out/client.jar" ]]; then
+   ver=0.3.2-patch10
+   curl -fsSL "https://github.com/ClickHouse/clickhouse-jdbc/releases/download/v$ver/clickhouse-jdbc-$ver-all.jar" -o "$out/client.jar"
+diff --git a/ch-bench-cpp/warm.cpp b/ch-bench-cpp/warm.cpp
+index 042a32d..adf82f1 100644
+--- a/ch-bench-cpp/warm.cpp
++++ b/ch-bench-cpp/warm.cpp
+@@ -5,6 +5,7 @@
+ #include <iostream>
+ #include <stdexcept>
+ #include <string>
++#include <vector>
+ 
+ using namespace clickhouse;
+ 
+@@ -13,7 +14,33 @@ static std::string option(const char* key, const char* fallback) {
+     return value ? value : fallback;
+ }
+ 
+-static void prepare(Block& block, uint64_t rows) {
++struct Event {
++    uint64_t site_id;
++    std::string name, hostname, pathname;
++    uint64_t user_id, session_id;
++    uint32_t ts;
++    std::string referrer_source, country_code, browser;
++};
++
++static std::vector<Event> pageviews(uint64_t rows) {
++    const char* referrers[] = {"Google", "Direct", "GitHub", "Bing"};
++    const char* countries[] = {"US", "GB", "DE"};
++    const char* browsers[] = {"Chrome", "Safari", "Firefox", "Edge", "Other"};
++    std::vector<Event> events;
++    events.reserve(rows);
++    for (uint64_t i = 0; i < rows; ++i) {
++        events.push_back({
++            1 + i % 100, "pageview", "site" + std::to_string(i % 100) + ".example",
++            "/articles/" + std::to_string(i % 10000), 1000003 * i + 17, 1000033 * (i / 3) + 19,
++            static_cast<uint32_t>(1704067200 + i % 86400),
++            referrers[i % 4], countries[i % 3], browsers[i % 5]
++        });
++    }
++    return events;
++}
++
++static Block prepare(const std::vector<Event>& events) {
++    Block block;
+     auto site_id = std::make_shared<ColumnUInt64>();
+     auto name = std::make_shared<ColumnString>();
+     auto hostname = std::make_shared<ColumnString>();
+@@ -24,21 +51,6 @@ static void prepare(Block& block, uint64_t rows) {
+     auto referrer_source = std::make_shared<ColumnString>();
+     auto country_code = std::make_shared<ColumnString>();
+     auto browser = std::make_shared<ColumnString>();
+-    const char* referrers[] = {"Google", "Direct", "GitHub", "Bing"};
+-    const char* countries[] = {"US", "GB", "DE"};
+-    const char* browsers[] = {"Chrome", "Safari", "Firefox", "Edge", "Other"};
+-    for (uint64_t i = 0; i < rows; ++i) {
+-        site_id->Append(1 + i % 100);
+-        name->Append("pageview");
+-        hostname->Append("site" + std::to_string(i % 100) + ".example");
+-        pathname->Append("/articles/" + std::to_string(i % 10000));
+-        user_id->Append(1000003 * i + 17);
+-        session_id->Append(1000033 * (i / 3) + 19);
+-        ts->Append(1704067200 + i % 86400);
+-        referrer_source->Append(referrers[i % 4]);
+-        country_code->Append(countries[i % 3]);
+-        browser->Append(browsers[i % 5]);
+-    }
+     block.AppendColumn("site_id", site_id);
+     block.AppendColumn("name", name);
+     block.AppendColumn("hostname", hostname);
+@@ -49,6 +61,22 @@ static void prepare(Block& block, uint64_t rows) {
+     block.AppendColumn("referrer_source", referrer_source);
+     block.AppendColumn("country_code", country_code);
+     block.AppendColumn("browser", browser);
++    block.Reserve(events.size());
++    for (const auto& row : events) {
++        site_id->Append(row.site_id);
++        name->Append(row.name);
++        hostname->Append(row.hostname);
++        pathname->Append(row.pathname);
++        user_id->Append(row.user_id);
++        session_id->Append(row.session_id);
++        ts->Append(row.ts);
++        referrer_source->Append(row.referrer_source);
++        country_code->Append(row.country_code);
++        browser->Append(row.browser);
++    }
++    if (block.RefreshRowCount() != events.size())
++        throw std::runtime_error("Wrong input size");
++    return block;
+ }
+ 
+ static auto read_rows(Client& client, uint64_t rows, const std::string& table) {
+@@ -80,14 +108,26 @@ int main(int argc, char** argv) try {
+         table.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos))
+         throw std::invalid_argument("Expected a simple table name in CH_TABLE");
+ 
+-    Client client(ClientOptions().SetHost(option("CH_HOST", "127.0.0.1")));
++    const auto codec = mode == "events-write" ? option("CH_CODEC", "") : "";
++    if (!codec.empty() && codec != "none" && codec != "zstd")
++        throw std::invalid_argument("Expected CH_CODEC=none or zstd");
++    Client client(ClientOptions().SetHost(option("CH_HOST", "127.0.0.1"))
++        .SetCompressionMethod(codec == "zstd" ? CompressionMethod::ZSTD : CompressionMethod::None));
++    std::vector<Event> events;
+     Block input;
++    const auto write = [&] {
++        if (codec.empty())
++            client.Insert(table, input);
++        else
++            client.Insert(table, prepare(events));
++    };
+     if (mode == "events-write") {
+         client.Execute("SET async_insert=0");
+-        prepare(input, rows);
+-        if (input.GetRowCount() != static_cast<uint64_t>(rows))
+-            throw std::runtime_error("Wrong input size");
+-        client.Insert(table, input);
++        if (codec.empty())
++            input = prepare(pageviews(rows));
++        else
++            events = pageviews(rows);
++        write();
+     } else {
+         read_rows(client, table.empty() ? std::min(rows, 1'200'000LL) : rows, table);
+     }
+@@ -95,7 +135,7 @@ int main(int argc, char** argv) try {
+         long long elapsed;
+         if (mode == "events-write") {
+             const auto start = std::chrono::steady_clock::now();
+-            client.Insert(table, input);
++            write();
+             elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                 std::chrono::steady_clock::now() - start).count();
+         } else {
+diff --git a/ch-bench-elixir/controlled.exs b/ch-bench-elixir/controlled.exs
+new file mode 100644
+index 0000000..ffb3d10
+--- /dev/null
++++ b/ch-bench-elixir/controlled.exs
+@@ -0,0 +1,155 @@
++# Run via cross.py from bench/clients. Data generation is outside the timer.
++Code.require_file("extra.exs")
++Code.require_file("probes/pageviews.exs")
++Code.require_file("probes/zstd/insert.exs")
++
++defmodule ControlledInsert do
++  @schema Pageviews.schema()
++  @keys Keyword.keys(@schema)
++  @types Pageviews.types()
++  @level 3
++  @target {:bytes, 128 * 1024}
++  @opts [command: :insert, timeout: :infinity]
++
++  def main([name, size, repeats]) do
++    table = System.fetch_env!("CH_TABLE")
++    host = System.fetch_env!("CH_HOST")
++    codec = System.fetch_env!("CH_CODEC")
++    true = Regex.match?(~r/\Ach_cross_[a-f0-9]{16}\z/, table)
++    true = codec in ["none", "zstd"]
++    n = String.to_integer(size)
++    rows = Pageviews.input(:ch, n) |> Enum.map(&Map.new(Enum.zip(@keys, &1)))
++    write = writer(name, codec, host, table, n)
++    :ok = write.(rows)
++
++    for trial <- 1..String.to_integer(repeats) do
++      {us, :ok} = :timer.tc(write, [rows])
++      IO.puts("#{name},events-write,#{n},#{trial},#{us}")
++    end
++  end
++
++  defp writer("natch", "none", host, table, _) do
++    {:ok, c} = Natch.start_link(host: host, port: 9000, database: "default", compression: false)
++    :ok = Natch.execute(c, "SET async_insert=0")
++    fn rows -> Natch.insert_rows!(c, table, rows, @schema) end
++  end
++
++  defp writer("pillar", "none", host, table, _) do
++    c = Pillar.Connection.new("http://#{host}:8123/default")
++
++    fn rows ->
++      {:ok, _} =
++        Pillar.insert_to_table(c, table <> " SETTINGS async_insert=0", rows, %{timeout: 120_000})
++
++      :ok
++    end
++  end
++
++  defp writer(name, codec, host, table, _) when name in ["req_ch", "req-parquet"] do
++    req = ExplorerClient.new(host)
++    compression = if name == "req-parquet" and codec == "zstd", do: {:zstd, @level}, else: nil
++    http = name == "req_ch" and codec == "zstd"
++    req = if http, do: Req.Request.put_header(req, "content-encoding", "zstd"), else: req
++    sql = "INSERT INTO #{table} SETTINGS async_insert=0 FORMAT Parquet\n"
++
++    fn rows ->
++      parquet =
++        rows
++        |> Explorer.DataFrame.new()
++        |> Explorer.DataFrame.dump_parquet!(compression: compression)
++
++      body = sql <> parquet
++
++      body =
++        if http,
++          do: IO.iodata_to_binary(:zstd.compress(body, %{compressionLevel: @level})),
++          else: body
++
++      %Req.Response{status: 200} = ReqCH.query!(req, body)
++      :ok
++    end
++  end
++
++  defp writer(name, codec, host, table, n)
++       when name in ["ch", "ch-next", "ch-bulk", "ch-l1", "ch-next-l1"] do
++    level = if String.ends_with?(name, "-l1"), do: 1, else: @level
++    {:ok, pool} = Ch.start_link(hostname: host, port: 8123, pool_size: 1)
++    sql = "INSERT INTO #{table} SETTINGS async_insert=0 FORMAT RowBinary"
++    encode = if name in ["ch-next", "ch-next-l1"], do: &pack/1, else: &encode/1
++    headers = if codec == "zstd", do: [{"content-encoding", "zstd"}], else: []
++    opts = [headers: headers] ++ @opts
++
++    fn rows ->
++      result =
++        if name == "ch-bulk" do
++          if codec == "none" do
++            Ch.query!(pool, sql, Enum.map(rows, &project/1), [types: @types] ++ opts)
++          else
++            body = :zstd.compress([sql, ?\n, encode.(rows)], %{compressionLevel: @level})
++            Ch.query!(pool, body, [], opts)
++          end
++        else
++          # Use identical adaptive binary blocks and chunked HTTP for both codecs.
++          blocks = ZstdBody.blocks(rows, encode, @target)
++
++          Ch.run(
++            pool,
++            fn conn ->
++              send_chunks = &Enum.into(&1, Ch.stream(conn, [], [], opts))
++
++              if codec == "none" do
++                send_chunks.(Stream.concat([sql <> "\n"], blocks))
++              else
++                ZstdBody.stream(sql <> "\n", blocks, level, send_chunks)
++              end
++            end,
++            timeout: :infinity
++          )
++        end
++
++      %Ch.Result{num_rows: ^n} = result
++      :ok
++    end
++  end
++
++  defp project(r),
++    do: [
++      r.site_id,
++      r.name,
++      r.hostname,
++      r.pathname,
++      r.user_id,
++      r.session_id,
++      r.ts,
++      r.referrer_source,
++      r.country_code,
++      r.browser
++    ]
++
++  defp encode(rows), do: Ch.RowBinary.encode_rows(Enum.map(rows, &project/1), @types)
++
++  # This fixture has short strings and bounded integers. No generic fallback.
++  defp pack(rows) do
++    Enum.reduce(rows, <<>>, fn r, acc ->
++      %{
++        site_id: site,
++        name: name,
++        hostname: host,
++        pathname: path,
++        user_id: user,
++        session_id: session,
++        ts: ts,
++        referrer_source: ref,
++        country_code: country,
++        browser: browser
++      } = r
++
++      <<acc::binary, site::64-little, byte_size(name), name::binary, byte_size(host),
++        host::binary, byte_size(path), path::binary, user::64-little, session::64-little,
++        ts::32-little, byte_size(ref), ref::binary, byte_size(country), country::binary,
++        byte_size(browser), browser::binary>>
++    end)
++  end
++end
++
++ControlledInsert.main(System.argv())
+diff --git a/ch-bench-java/Warm.java b/ch-bench-java/Warm.java
+index 69baa5b..2a47ae7 100644
+--- a/ch-bench-java/Warm.java
++++ b/ch-bench-java/Warm.java
+@@ -123,7 +123,15 @@ public class Warm {
+         Event[] input = new Event[write ? Math.toIntExact(rows) : 0];
+         for (int i = 0; i < input.length; i++) input[i] = new Event(i);
+         String host = System.getenv().getOrDefault("CH_HOST", "127.0.0.1");
+-        String url = "http://" + host + ":8123?!compress&format=RowBinaryWithNamesAndTypes";
++        String compression = "!compress";
++        String codec = write ? System.getenv("CH_CODEC") : null;
++        if (codec != null) {
++            // 0.3.2-patch10 lists ZSTD but ClickHouseOutputStream cannot write it.
++            if (!codec.equals("none"))
++                throw new IllegalArgumentException("Java and JDBC support CH_CODEC=none only");
++            compression = "compress=false&decompress=false";
++        }
++        String url = "http://" + host + ":8123?" + compression + "&format=RowBinaryWithNamesAndTypes";
+         boolean jdbc = kind.equals("jdbc");
+         // addBatch buffers the entire request until executeBatch. The default 512 x
+         // 8192-byte queue stalls before 150k rows. Leave room for 32 MiB.
+diff --git a/ch-bench-python/warm.py b/ch-bench-python/warm.py
+index 8ca93d1..9b130b6 100644
+--- a/ch-bench-python/warm.py
++++ b/ch-bench-python/warm.py
+@@ -52,7 +52,11 @@ if __name__ == "__main__":
+     table = "" if mode == "read" else os.getenv("CH_TABLE", "")
+     if mode != "read" and not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", table):
+         sys.exit("Expected a simple table name in CH_TABLE")
+-    client = Client(host=os.getenv("CH_HOST", "127.0.0.1"))
++    codec = os.getenv("CH_CODEC", "none") if mode == "events-write" else "none"
++    if codec not in ("none", "zstd"):
++        sys.exit("Expected CH_CODEC=none or zstd")
++    client = Client(host=os.getenv("CH_HOST", "127.0.0.1"),
++                    compression=False if codec == "none" else "zstd")
+     try:
+         if mode == "events-write":
+             data = [event(i) for i in range(rows)]
+diff --git a/ch-bench-rust-driver/src/bin/ch-bench-rust-driver-warm.rs b/ch-bench-rust-driver/src/bin/ch-bench-rust-driver-warm.rs
+index c10d2fa..464f6a3 100644
+--- a/ch-bench-rust-driver/src/bin/ch-bench-rust-driver-warm.rs
++++ b/ch-bench-rust-driver/src/bin/ch-bench-rust-driver-warm.rs
+@@ -3,42 +3,35 @@ use std::{error::Error, time::Instant};
+ 
+ #[path = "../../../rust_bench.rs"]
+ mod bench;
++#[path = "../../../rust_columns.rs"]
++mod columns;
+ 
+ #[tokio::main]
+ async fn main() -> Result<(), Box<dyn Error>> {
++    let bench = bench::Bench::new();
+     let database_url = format!("tcp://{}:9000?compression=none", bench::host());
+     let pool = Pool::create(database_url.as_str())?;
+     let mut conn = pool.connection().await?;
+-    let bench = bench::Bench::new();
+     if bench.case == "events-write" {
+         conn.execute("SET async_insert=0").await?;
+     }
+     for (trial, rows) in bench.trials() {
+         if bench.case == "events-write" {
+             let (
+-                site_id,
+-                name,
+-                hostname,
+-                pathname,
+-                user_id,
+-                session_id,
+-                ts,
+-                referrer_source,
+-                country_code,
+-                browser,
+-            ): (
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-            ) = bench::events(rows).collect();
+-            let start = Instant::now();
++                start,
++                (
++                    site_id,
++                    name,
++                    hostname,
++                    pathname,
++                    user_id,
++                    session_id,
++                    ts,
++                    referrer_source,
++                    country_code,
++                    browser,
++                ),
++            ) = columns::prepare(rows, bench.controlled);
+             let block = Block::new(&bench.table)
+                 .add("site_id", site_id)
+                 .add("name", name)
+diff --git a/ch-bench-rust-http/src/bin/ch-bench-rust-http-warm.rs b/ch-bench-rust-http/src/bin/ch-bench-rust-http-warm.rs
+index 3304408..dfa3037 100644
+--- a/ch-bench-rust-http/src/bin/ch-bench-rust-http-warm.rs
++++ b/ch-bench-rust-http/src/bin/ch-bench-rust-http-warm.rs
+@@ -1,4 +1,4 @@
+-use clickhouse::{error::Result, Client, Row};
++use clickhouse::{error::Result, Client, Compression, Row};
+ use serde::{Deserialize, Serialize};
+ use std::time::Instant;
+ 
+@@ -28,34 +28,37 @@ struct Event {
+ async fn main() -> Result<()> {
+     let client = Client::default().with_url(format!("http://{}:8123", bench::host()));
+     let bench = bench::Bench::new();
++    let client = if bench.controlled {
++        let client = client.with_compression(Compression::None);
++        // clickhouse 0.9.3 INSERT clears URL parameters and ignores with_option.
++        // Require a synchronous server default before taking any samples.
++        let async_insert = client
++            .query("SELECT toUInt8(getSetting('async_insert'))")
++            .fetch_one::<u8>()
++            .await?;
++        assert_eq!(
++            async_insert, 0,
++            "HTTP inserts require async_insert=0 by default"
++        );
++        client
++    } else {
++        client
++    };
+     for (trial, rows) in bench.trials() {
+         if bench.case == "events-write" {
+             let prepared: Vec<Event> = bench::events(rows)
+-                .map(
+-                    |(
+-                        site_id,
+-                        name,
+-                        hostname,
+-                        pathname,
+-                        user_id,
+-                        session_id,
+-                        ts,
+-                        referrer_source,
+-                        country_code,
+-                        browser,
+-                    )| Event {
+-                        site_id,
+-                        name,
+-                        hostname,
+-                        pathname,
+-                        user_id,
+-                        session_id,
+-                        ts,
+-                        referrer_source,
+-                        country_code,
+-                        browser,
+-                    },
+-                )
++                .map(|event| Event {
++                    site_id: event.site_id,
++                    name: event.name,
++                    hostname: event.hostname,
++                    pathname: event.pathname,
++                    user_id: event.user_id,
++                    session_id: event.session_id,
++                    ts: event.ts,
++                    referrer_source: event.referrer_source,
++                    country_code: event.country_code,
++                    browser: event.browser,
++                })
+                 .collect();
+             let start = Instant::now();
+             let mut insert = client.insert::<Event>(&bench.table)?;
+diff --git a/ch-bench-rust/src/bin/ch-bench-rust-warm.rs b/ch-bench-rust/src/bin/ch-bench-rust-warm.rs
+index 4076f63..bb23920 100644
+--- a/ch-bench-rust/src/bin/ch-bench-rust-warm.rs
++++ b/ch-bench-rust/src/bin/ch-bench-rust-warm.rs
+@@ -5,41 +5,39 @@ use std::{error::Error, time::Instant};
+ 
+ #[path = "../../../rust_bench.rs"]
+ mod bench;
++#[path = "../../../rust_columns.rs"]
++mod columns;
+ 
+ #[tokio::main]
+ async fn main() -> Result<(), Box<dyn Error>> {
+-    let pool = Pool::new(format!("tcp://{}:9000", bench::host()));
+-    let mut client = pool.get_handle().await?;
+     let bench = bench::Bench::new();
++    let options = if bench.controlled {
++        "?compression=none"
++    } else {
++        ""
++    };
++    let pool = Pool::new(format!("tcp://{}:9000{}", bench::host(), options));
++    let mut client = pool.get_handle().await?;
+     if bench.case == "events-write" {
+         client.execute("SET async_insert=0").await?;
+     }
+     for (trial, rows) in bench.trials() {
+         if bench.case == "events-write" {
+             let (
+-                site_id,
+-                name,
+-                hostname,
+-                pathname,
+-                user_id,
+-                session_id,
+-                ts,
+-                referrer_source,
+-                country_code,
+-                browser,
+-            ): (
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-                Vec<_>,
+-            ) = bench::events(rows).collect();
+-            let start = Instant::now();
++                start,
++                (
++                    site_id,
++                    name,
++                    hostname,
++                    pathname,
++                    user_id,
++                    session_id,
++                    ts,
++                    referrer_source,
++                    country_code,
++                    browser,
++                ),
++            ) = columns::prepare(rows, bench.controlled);
+             let block = clickhouse_rs::Block::new()
+                 .column("site_id", site_id)
+                 .column("name", name)
+diff --git a/cross.py b/cross.py
+index b06e4d6..4444de8 100644
+--- a/cross.py
++++ b/cross.py
+@@ -63,7 +63,13 @@ def run(client, mode, rows, runs, table="", source="", filtered=False):
+     cwd = ROOT
+     env = dict(os.environ, CH_HOST=HOST, CH_CASE=mode, CH_TABLE=table, CH_SOURCE=source,
+                CH_SITE="1" if filtered else "")
+-    if client == "ch":
++    if env.get("CH_CODEC") and mode == "events-write" and client in {
++        "ch", "ch-next", "ch-bulk", "ch-l1", "ch-next-l1", "natch", "pillar", "req_ch", "req-parquet"
++    }:
++        cwd = os.environ["CH_CLIENTS"]
++        env["MIX_ENV"] = "prod"
++        cmd = ["mix", "run", "--no-compile", ROOT / "ch-bench-elixir/controlled.exs", client]
++    elif client == "ch":
+         cmd = [ROOT / "bin/ch-bench-elixir", mode]
+     elif client in GO:
+         cmd = [BIN / ("local-mailru" if client == "mailru" else "local-go"), client, mode]
+diff --git a/local-go/clients.go b/local-go/clients.go
+index 8efdd14..68fd97e 100644
+--- a/local-go/clients.go
++++ b/local-go/clients.go
+@@ -34,7 +34,7 @@ func run(c config) error {
+ 	case "clickhouse-go":
+ 		return runOfficial(ctx, c, addr)
+ 	case "uptrace":
+-		db := uptrace.Connect(uptrace.WithAddr(addr), uptrace.WithCompression(c.writes()), uptrace.WithTimeout(30*time.Second), uptrace.WithMaxRetries(0), uptrace.WithQuerySettings(map[string]any{"async_insert": 0}))
++		db := uptrace.Connect(uptrace.WithAddr(addr), uptrace.WithCompression(c.writes() && c.codec != "none"), uptrace.WithTimeout(30*time.Second), uptrace.WithMaxRetries(0), uptrace.WithQuerySettings(map[string]any{"async_insert": 0}))
+ 		defer db.Close()
+ 		if c.mode == "events-write" {
+ 			data := makeEvents(c.rows)
+@@ -53,7 +53,9 @@ func run(c config) error {
+ 		})
+ 	case "chconn":
+ 		dsn := "clickhouse://default@" + addr + "/default?sslmode=disable"
+-		if c.writes() {
++		if c.codec == "none" {
++			dsn += "&compress=false"
++		} else if c.writes() {
+ 			dsn += "&compress=true"
+ 		}
+ 		db, err := chconn.Connect(ctx, dsn)
+@@ -91,7 +93,15 @@ func run(c config) error {
+ func runCH(ctx context.Context, c config, addr string) error {
+ 	opts := ch.Options{Address: addr}
+ 	if c.writes() {
+-		opts.Compression = ch.CompressionLZ4
++		switch c.codec {
++		case "none":
++			opts.Compression = ch.CompressionDisabled
++		case "zstd":
++			// ch-go v0.44.1 uses klauspost's fixed SpeedDefault.
++			opts.Compression = ch.CompressionZSTD
++		default:
++			opts.Compression = ch.CompressionLZ4
++		}
+ 		opts.Settings = []ch.Setting{ch.SettingInt("async_insert", 0)}
+ 	}
+ 	db, err := ch.Dial(ctx, opts)
+@@ -147,7 +157,9 @@ func runCH(ctx context.Context, c config, addr string) error {
+ func runOfficial(ctx context.Context, c config, addr string) error {
+ 	opts := clickhouse.Options{Addr: []string{addr}, Auth: clickhouse.Auth{Database: "default", Username: "default"}}
+ 	if c.writes() {
+-		opts.Compression = &clickhouse.Compression{Method: clickhouse.CompressionLZ4}
++		if c.codec != "none" {
++			opts.Compression = &clickhouse.Compression{Method: clickhouse.CompressionLZ4}
++		}
+ 		opts.Settings = clickhouse.Settings{"async_insert": 0}
+ 	}
+ 	db, err := clickhouse.Open(&opts)
+@@ -161,8 +173,7 @@ func runOfficial(ctx context.Context, c config, addr string) error {
+ 		})
+ 	}
+ 	if c.mode == "events-write" {
+-		input := makeColumns(c.rows)
+-		return c.measure(func(n int) (int, error) {
++		return c.measureColumns(func(n int, input []any) (int, error) {
+ 			batch, err := db.PrepareBatch(ctx, c.insertEvents())
+ 			if err != nil {
+ 				return 0, err
+diff --git a/local-go/events_native.go b/local-go/events_native.go
+index 04395a1..4f2f0bc 100644
+--- a/local-go/events_native.go
++++ b/local-go/events_native.go
+@@ -11,13 +11,31 @@ import (
+ 	"github.com/vahid-sohrabloo/chconn/column"
+ )
+ 
+-func makeColumns(n int) []any {
++func (c config) measureColumns(insert func(int, []any) (int, error)) error {
++	if c.codec == "" {
++		// Legacy trials start with pre-generated columns.
++		cols := makeColumns(c.rows, nil)
++		return c.measure(func(n int) (int, error) { return insert(n, cols) })
++	}
++	rows := makeEvents(c.rows)
++	return c.measure(func(n int) (int, error) {
++		return insert(n, makeColumns(n, rows))
++	})
++}
++
++func makeColumns(n int, rows []event) []any {
+ 	site, user, session := make([]uint64, n), make([]uint64, n), make([]uint64, n)
+ 	name, host, path := make([]string, n), make([]string, n), make([]string, n)
+ 	ts := make([]uint32, n)
+ 	ref, country, browser := make([]string, n), make([]string, n), make([]string, n)
++	var generated event
+ 	for i := range site {
+-		e := eventAt(i)
++		e := &generated
++		if rows == nil {
++			generated = eventAt(i)
++		} else {
++			e = &rows[i]
++		}
+ 		site[i], name[i], host[i], path[i] = e.SiteID, e.Name, e.Hostname, e.Pathname
+ 		user[i], session[i], ts[i] = e.UserID, e.SessionID, e.TS
+ 		ref[i], country[i], browser[i] = e.ReferrerSource, e.CountryCode, e.Browser
+@@ -53,9 +71,8 @@ func eventsCH(ctx context.Context, c config, db *ch.Client) error {
+ 			return checkEvents(count, sum, err)
+ 		})
+ 	}
+-	data := makeColumns(c.rows)
+ 	names := []string{"site_id", "name", "hostname", "pathname", "user_id", "session_id", "ts", "referrer_source", "country_code", "browser"}
+-	return c.measure(func(n int) (int, error) {
++	return c.measureColumns(func(n int, data []any) (int, error) {
+ 		input := make(proto.Input, len(data))
+ 		for i, col := range data {
+ 			input[i].Name = names[i]
+diff --git a/local-go/mailru.go b/local-go/mailru.go
+index 508ee87..5141aad 100644
+--- a/local-go/mailru.go
++++ b/local-go/mailru.go
+@@ -15,7 +15,11 @@ func run(c config) error {
+ 	if c.client != "mailru" || (c.mode != "read" && !c.events()) {
+ 		return fmt.Errorf("this build supports mailru read, events-read or events-write")
+ 	}
+-	db, err := sql.Open("clickhouse", "http://"+net.JoinHostPort(c.host, "8123")+"/default")
++	dsn := "http://" + net.JoinHostPort(c.host, "8123") + "/default"
++	if c.codec == "none" {
++		dsn += "?enable_http_compression=0"
++	}
++	db, err := sql.Open("clickhouse", dsn)
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/local-go/main.go b/local-go/main.go
+index bfc8101..926c56e 100644
+--- a/local-go/main.go
++++ b/local-go/main.go
+@@ -1,4 +1,5 @@
+ // Run with: local-go CLIENT read|stream|batch|events-read|events-write ROWS RUNS.
++// For events-write, CH_CODEC=none|zstd times conversion from ordinary rows too.
+ // The mailru driver needs a separate build because it and clickhouse-go
+ // both register the same database/sql driver name at process startup.
+ package main
+@@ -14,8 +15,8 @@ import (
+ const blockSize = 60_000
+ 
+ type config struct {
+-	client, mode, host, table string
+-	rows, runs                int
++	client, mode, host, table, codec string
++	rows, runs                       int
+ }
+ 
+ func main() {
+@@ -33,7 +34,21 @@ func main() {
+ 	if host == "" {
+ 		host = "127.0.0.1"
+ 	}
+-	c := config{os.Args[1], os.Args[2], host, os.Getenv("CH_TABLE"), rows, runs}
++	c := config{client: os.Args[1], mode: os.Args[2], host: host, table: os.Getenv("CH_TABLE"), rows: rows, runs: runs}
++	if c.mode == "events-write" {
++		c.codec = os.Getenv("CH_CODEC")
++		switch c.codec {
++		case "", "none":
++		case "zstd":
++			if c.client != "ch-go" {
++				fmt.Fprintf(os.Stderr, "pinned %s driver does not support Zstd inserts\n", c.client)
++				os.Exit(2)
++			}
++		default:
++			fmt.Fprintln(os.Stderr, "CH_CODEC must be none or zstd when set")
++			os.Exit(2)
++		}
++	}
+ 	if c.events() && !regexp.MustCompile("^[a-zA-Z_][a-zA-Z_0-9]*$").MatchString(c.table) {
+ 		fmt.Fprintln(os.Stderr, "set CH_TABLE to a table name in the default database")
+ 		os.Exit(2)
+diff --git a/rust_bench.rs b/rust_bench.rs
+index d0bd3af..adf96f5 100644
+--- a/rust_bench.rs
++++ b/rust_bench.rs
+@@ -7,6 +7,7 @@ pub fn host() -> String {
+ pub struct Bench {
+     pub case: String,
+     pub table: String,
++    pub controlled: bool,
+     rows: u64,
+     runs: usize,
+ }
+@@ -30,7 +31,14 @@ impl Bench {
+             }
+             _ => panic!("unknown CH_CASE"),
+         };
++        let controlled = case == "events-write"
++            && match env::var("CH_CODEC") {
++                Err(env::VarError::NotPresent) => false,
++                Ok(codec) if codec == "none" => true,
++                _ => panic!("the pinned Rust drivers only support CH_CODEC=none in this suite"),
++            };
+         Bench {
++            controlled,
+             case,
+             table,
+             rows,
+@@ -66,32 +74,30 @@ impl Bench {
+     }
+ }
+ 
+-type Event = (
+-    u64,
+-    String,
+-    String,
+-    String,
+-    u64,
+-    u64,
+-    u32,
+-    String,
+-    String,
+-    String,
+-);
++pub struct Event {
++    pub site_id: u64,
++    pub name: String,
++    pub hostname: String,
++    pub pathname: String,
++    pub user_id: u64,
++    pub session_id: u64,
++    pub ts: u32,
++    pub referrer_source: String,
++    pub country_code: String,
++    pub browser: String,
++}
+ 
+ pub fn events(rows: u64) -> impl Iterator<Item = Event> {
+-    (0..rows).map(|i| {
+-        (
+-            1 + i % 100,
+-            "pageview".to_string(),
+-            format!("site{}.example", i % 100),
+-            format!("/articles/{}", i % 10_000),
+-            1_000_003 * i + 17,
+-            1_000_033 * (i / 3) + 19,
+-            1_704_067_200 + (i % 86_400) as u32,
+-            ["Google", "Direct", "GitHub", "Bing"][i as usize % 4].to_string(),
+-            ["US", "GB", "DE"][i as usize % 3].to_string(),
+-            ["Chrome", "Safari", "Firefox", "Edge", "Other"][i as usize % 5].to_string(),
+-        )
++    (0..rows).map(|i| Event {
++        site_id: 1 + i % 100,
++        name: "pageview".to_string(),
++        hostname: format!("site{}.example", i % 100),
++        pathname: format!("/articles/{}", i % 10_000),
++        user_id: 1_000_003 * i + 17,
++        session_id: 1_000_033 * (i / 3) + 19,
++        ts: 1_704_067_200 + (i % 86_400) as u32,
++        referrer_source: ["Google", "Direct", "GitHub", "Bing"][i as usize % 4].to_string(),
++        country_code: ["US", "GB", "DE"][i as usize % 3].to_string(),
++        browser: ["Chrome", "Safari", "Firefox", "Edge", "Other"][i as usize % 5].to_string(),
+     })
+ }
+diff --git a/rust_columns.rs b/rust_columns.rs
+new file mode 100644
+index 0000000..b0aa7e9
+--- /dev/null
++++ b/rust_columns.rs
+@@ -0,0 +1,46 @@
++use crate::bench;
++use std::time::Instant;
++
++type Columns = (
++    Vec<u64>,
++    Vec<String>,
++    Vec<String>,
++    Vec<String>,
++    Vec<u64>,
++    Vec<u64>,
++    Vec<u32>,
++    Vec<String>,
++    Vec<String>,
++    Vec<String>,
++);
++
++fn columns(events: impl Iterator<Item = bench::Event>) -> Columns {
++    events
++        .map(|event| {
++            (
++                event.site_id,
++                event.name,
++                event.hostname,
++                event.pathname,
++                event.user_id,
++                event.session_id,
++                event.ts,
++                event.referrer_source,
++                event.country_code,
++                event.browser,
++            )
++        })
++        .collect()
++}
++
++pub fn prepare(rows: u64, controlled: bool) -> (Instant, Columns) {
++    if controlled {
++        let events: Vec<_> = bench::events(rows).collect();
++        let start = Instant::now();
++        (start, columns(events.into_iter()))
++    } else {
++        // Legacy runs started from column vectors.
++        let prepared = columns(bench::events(rows));
++        (Instant::now(), prepared)
++    }
++}
