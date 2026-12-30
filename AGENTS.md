@@ -1,5 +1,6 @@
 ## Rerun the client benchmarks
 
+For Zstd input sizing or fragmentation, follow [the adaptive block comparison](bench/clients/probes/zstd/blocks/README.md).
 For Logflare logs, follow [bench/clients/logs/README.md](bench/clients/logs/README.md). Use the upstream fixture, run smoke and full, and compare the matching gzip and pre-encoded cases first.
 For ch-bench, cross-language or pageview requests, follow [bench/ch-bench/README.md](bench/ch-bench/README.md).
 Apply the patches to the pinned ClickHouse/ch-bench revision in a fresh directory. Run smoke, then full or the requested subset.

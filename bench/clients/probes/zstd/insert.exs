@@ -1,16 +1,8 @@
 # Example for Ch b252bbc and OTP 28+. One connection, one HTTP request, one Zstd frame.
 defmodule ZstdBody do
-  def insert!(pool, sql, rows, types, level \\ 1, block_rows \\ 2048)
-      when is_binary(sql) and is_list(rows) and is_integer(block_rows) and block_rows > 0 do
-    blocks =
-      Stream.unfold(rows, fn
-        [] ->
-          nil
-
-        rest ->
-          {chunk, tail} = Enum.split(rest, block_rows)
-          {Ch.RowBinary.encode_rows(chunk, types), tail}
-      end)
+  def insert!(pool, sql, rows, types, level \\ 1, block_size \\ {:bytes, 128 * 1024})
+      when is_binary(sql) and is_list(rows) do
+    blocks = blocks(rows, &Ch.RowBinary.encode_rows(&1, types), block_size)
 
     Ch.run(
       pool,
@@ -23,6 +15,32 @@ defmodule ZstdBody do
       end,
       timeout: :infinity
     )
+  end
+
+  # The byte target is soft. One unusually wide row or a sudden change in
+  # distribution can exceed it. Only the previous block determines the next.
+  def blocks(rows, encode, {:bytes, target}) when is_integer(target) and target > 0 do
+    Stream.unfold({rows, 64}, fn
+      {[], _} ->
+        nil
+
+      {rest, n} ->
+        {chunk, tail} = Enum.split(rest, n)
+        body = IO.iodata_to_binary(encode.(chunk))
+        next = div(target * n, max(1, byte_size(body))) |> max(1) |> min(2048)
+        {body, {tail, next}}
+    end)
+  end
+
+  def blocks(rows, encode, n) when is_integer(n) and n > 0 do
+    Stream.unfold(rows, fn
+      [] ->
+        nil
+
+      rest ->
+        {chunk, tail} = Enum.split(rest, n)
+        {encode.(chunk), tail}
+    end)
   end
 
   # The consumer must drain the chunks here, in the process that owns ctx.

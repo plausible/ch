@@ -1,6 +1,6 @@
 # Zstandard over a limited upload link
 
-**For large inserts, start with one Zstd stream per request and 512–2,048 rows per input block.** At 100 Mbit/s, level 3 cut the median time for 150k pageviews from 1,082 ms uncompressed to 273 ms. At 1 Gbit/s, level 1 took 118 ms. Whole-batch compression is a simpler option for small inserts.
+**For large inserts, start with one Zstd stream per request and a [128 KiB binary target](blocks/README.md).** The original fixed-row experiment below uses 512–2,048 rows per block. At 100 Mbit/s, level 3 cut the median time for 150k pageviews from 1,082 ms uncompressed to 273 ms. At 1 Gbit/s, level 1 took 118 ms. Whole-batch compression is a simpler option for small inserts.
 
 These measurements used a **simulated link** and a real local ClickHouse 26.7.1.1315 server. The relay limited the upload and added 20 ms of response delay. The clients ran on an M2 with 8 GB, Elixir 1.20.5 and OTP 29.2.1. Test the actual deployment before extrapolating.
 
@@ -50,10 +50,10 @@ Across both passes the query log confirmed 968 synchronous inserts and 86,960,00
 
 ```elixir
 Code.require_file("bench/clients/probes/zstd/insert.exs")
-ZstdBody.insert!(pool, "INSERT INTO events FORMAT RowBinary", rows, types, 1, 2048)
+ZstdBody.insert!(pool, "INSERT INTO events FORMAT RowBinary", rows, types, 1, {:bytes, 128 * 1024})
 ```
 
-The last two arguments are compression level and rows per input block. The example holds the connection with `Ch.run`, uses `command: :insert` and sets HTTP `Content-Encoding: zstd`. It uses a single OTP context per request. The SQL goes through the same compressor as the data. It drains any remainder from [`:zstd.stream/2`](https://www.erlang.org/doc/apps/stdlib/zstd.html#stream/2), sends nonempty output, finishes once and closes the context. It does not flush per row. The block size controls input to the compressor. Its output can be buffered, so HTTP chunks can have different sizes.
+The last two arguments default to compression level 1 and a 128 KiB target for each binary block. Pass a positive integer instead of the tuple to use the original fixed row count and iodata blocks. The example holds the connection with `Ch.run`, uses `command: :insert` and sets HTTP `Content-Encoding: zstd`. It uses a single OTP context per request. The SQL goes through the same compressor as the data. It drains any remainder from [`:zstd.stream/2`](https://www.erlang.org/doc/apps/stdlib/zstd.html#stream/2), sends nonempty output, finishes once and closes the context. It does not flush per row. The block size controls input to the compressor. Its output can be buffered, so HTTP chunks can have different sizes.
 
 The example accepts a list already in memory. It bounds encoding work per block. It does not bound the memory occupied by the input list. It uses infinite timeouts for benchmarking. Choose timeouts appropriate to your application.
 
