@@ -178,6 +178,19 @@ defmodule Ch.RowBinary do
   def encode(type, value)
 
   def encode(:varint, i) when is_integer(i) and i >= 0 and i < 128, do: i
+
+  # Match the decoder's widths. Each byte keeps the low seven bits plus a continuation bit.
+  for size <- 2..8 do
+    continuation_bytes =
+      for offset <- 0..(size - 2) do
+        quote do: var!(i) >>> unquote(7 * offset) ||| 0x80
+      end
+
+    def encode(:varint, i) when is_integer(i) and i >= 0 and i < unquote(1 <<< (7 * size)) do
+      <<unquote_splicing(continuation_bytes), i >>> unquote(7 * (size - 1))>>
+    end
+  end
+
   def encode(:varint, i) when is_integer(i) and i >= 0, do: encode_varint_cont(i)
 
   def encode(:varint, i) when is_integer(i) do

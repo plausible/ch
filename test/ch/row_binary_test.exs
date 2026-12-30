@@ -547,6 +547,35 @@ defmodule Ch.RowBinaryTest do
     end
   end
 
+  for size <- 1..10 do
+    min = if size == 1, do: 0, else: 128 ** (size - 1)
+    max = 128 ** size - 1
+
+    property "encodes #{size}-byte varints as little-endian base-128 digits" do
+      check all value <- integer(unquote(min)..unquote(max)) do
+        [last | rest] = Integer.digits(value, 128)
+        expected = Enum.reverse(Enum.map(rest, &(&1 + 128)), [last])
+
+        assert IO.iodata_to_binary([encode(:varint, value)]) == :binary.list_to_bin(expected)
+      end
+    end
+  end
+
+  test "varint encoding at each byte boundary" do
+    assert encode(:varint, 0) == 0
+    assert encode(:varint, 127) == 127
+    assert encode_to_binary(:varint, 624_485) == <<0xE5, 0x8E, 0x26>>
+
+    for size <- 1..10 do
+      limit = 1 <<< (7 * size)
+
+      assert IO.iodata_to_binary([encode(:varint, limit - 1)]) ==
+               :binary.copy(<<0xFF>>, size - 1) <> <<0x7F>>
+
+      assert encode_to_binary(:varint, limit) == :binary.copy(<<0x80>>, size) <> <<1>>
+    end
+  end
+
   # TODO maybe use stream_data?
   describe "invalid arguments" do
     # https://github.com/plausible/ch/issues/166
