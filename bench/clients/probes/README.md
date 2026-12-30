@@ -1,5 +1,7 @@
 # Where the client spends time
 
+See the [checked packing and shift comparison](dispatch/README.md) for insert timings with both small and full-width IDs, plus Map(String, String) log fields.
+
 These are offline diagnostics for [#524](https://github.com/plausible/ch/issues/524) and [#525](https://github.com/plausible/ch/issues/525). They use the [pageview fixture](pageviews.exs) on the [original machine](../../ch-bench/README.md). Neither probe uses a network connection. Neither measures allocated bytes or peak memory.
 
 ## RowBinary encoding
