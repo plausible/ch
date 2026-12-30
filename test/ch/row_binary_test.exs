@@ -547,6 +547,21 @@ defmodule Ch.RowBinaryTest do
     end
   end
 
+  test "varint encoding at each byte boundary" do
+    assert encode(:varint, 0) == 0
+    assert encode(:varint, 127) == 127
+    assert encode_to_binary(:varint, 624_485) == <<0xE5, 0x8E, 0x26>>
+
+    for size <- 1..10 do
+      limit = 1 <<< (7 * size)
+
+      assert IO.iodata_to_binary([encode(:varint, limit - 1)]) ==
+               :binary.copy(<<0xFF>>, size - 1) <> <<0x7F>>
+
+      assert encode_to_binary(:varint, limit) == :binary.copy(<<0x80>>, size) <> <<1>>
+    end
+  end
+
   # TODO maybe use stream_data?
   describe "invalid arguments" do
     # https://github.com/plausible/ch/issues/166
