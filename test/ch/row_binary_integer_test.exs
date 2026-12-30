@@ -83,19 +83,20 @@ defmodule Ch.RowBinaryIntegerTest do
     end
   end
 
-  describe "64-bit integers" do
+  describe "wide integers" do
     test "encode the high bit and negative values in little-endian order" do
       assert encoded_binary(:u64, 1 <<< 63) == <<0, 0, 0, 0, 0, 0, 0, 128>>
       assert encoded_binary(:i64, -2) == <<254, 255, 255, 255, 255, 255, 255, 255>>
     end
 
-    test "encode nil as eight zero bytes" do
-      assert encoded_binary(:u64, nil) == <<0::64>>
-      assert encoded_binary(:i64, nil) == <<0::64>>
+    test "encode nil as zero bytes covering the full width" do
+      for {type, bits} <- [u64: 64, i64: 64, i128: 128, i256: 256] do
+        assert encoded_binary(type, nil) == <<0::size(bits)>>
+      end
     end
 
     test "reject floats and large integers" do
-      for {type, name} <- [u64: "UInt64", i64: "Int64"],
+      for {type, name} <- [u64: "UInt64", i64: "Int64", i128: "Int128", i256: "Int256"],
           value <- [1.0, 1 <<< 4096, -(1 <<< 4096)] do
         assert_raise ArgumentError, "invalid #{name}: #{inspect(value)}", fn ->
           RowBinary.encode(type, value)
@@ -103,9 +104,13 @@ defmodule Ch.RowBinaryIntegerTest do
       end
     end
 
-    test "select UInt64 when a variant value exceeds Int64" do
-      assert encoded_binary({:variant, [:i64, :u64]}, 1 <<< 63) ==
-               <<1, 0, 0, 0, 0, 0, 0, 0, 128>>
+    test "select the unsigned variant when the signed integer overflows" do
+      for {signed, unsigned, bits} <- [{:i64, :u64, 64}, {:i128, :u128, 128}, {:i256, :u256, 256}] do
+        value = 1 <<< (bits - 1)
+
+        assert encoded_binary({:variant, [signed, unsigned]}, value) ==
+                 <<1, value::little-size(bits)>>
+      end
     end
   end
 
