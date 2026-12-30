@@ -1,5 +1,7 @@
 # Ch
 
+**Benchmark branch** · [Rerun the client comparison](bench/clients/README.md) · [Expanded results](bench/clients/expanded.md) · [Original Natch comparison](bench/clients/results.md)
+
 [![Documentation badge](https://img.shields.io/badge/Documentation-ff69b4)](https://hexdocs.pm/ch)
 [![Hex.pm badge](https://img.shields.io/badge/Package%20on%20hex.pm-informational)](https://hex.pm/packages/ch)
 

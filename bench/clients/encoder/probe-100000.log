@@ -1,0 +1,57 @@
+scratch ch_probe_a4327c1cff9e18c9
+sample,100000,direct,0,130472
+checksum 13582223534941287900
+sample,100000,current,0,127886
+checksum 13582223534941287900
+sample,100000,packed,0,56709
+checksum 13582223534941287900
+sample,100000,chunks,0,121942
+checksum 13582223534941287900
+sample,100000,months,0,50572
+checksum 13582223534941287900
+sample,100000,current,1,140700
+sample,100000,chunks,1,131780
+sample,100000,packed,1,78802
+sample,100000,months,1,66181
+sample,100000,direct,1,97291
+sample,100000,direct,2,100545
+sample,100000,packed,2,77635
+sample,100000,chunks,2,121189
+sample,100000,months,2,67322
+sample,100000,current,2,132422
+sample,100000,current,3,126799
+sample,100000,direct,3,87144
+sample,100000,packed,3,70549
+sample,100000,months,3,61911
+sample,100000,chunks,3,112856
+sample,100000,chunks,4,122442
+sample,100000,current,4,134333
+sample,100000,months,4,65309
+sample,100000,packed,4,53145
+sample,100000,direct,4,100772
+sample,100000,packed,5,71511
+sample,100000,current,5,140160
+sample,100000,direct,5,109298
+sample,100000,chunks,5,134831
+sample,100000,months,5,67321
+sample,100000,chunks,6,116928
+sample,100000,packed,6,75254
+sample,100000,direct,6,99438
+sample,100000,current,6,132307
+sample,100000,months,6,63717
+sample,100000,packed,7,77774
+sample,100000,direct,7,109868
+sample,100000,months,7,65658
+sample,100000,chunks,7,127464
+sample,100000,current,7,128363
+sample,100000,packed,8,72364
+sample,100000,chunks,8,115822
+sample,100000,current,8,126677
+sample,100000,direct,8,99147
+sample,100000,months,8,64568
+sample,100000,current,9,127504
+sample,100000,direct,9,101036
+sample,100000,chunks,9,116140
+sample,100000,months,9,63093
+sample,100000,packed,9,74276
+dropped ch_probe_a4327c1cff9e18c9

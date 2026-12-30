@@ -1,0 +1,35 @@
+[["26.7.1.1315", "UTC", false]]
+Sync inserts
+scratch ch_bench_0aa1889d7955b80b
+counts: {1000000, 9918}
+sample,utc_maps,natch_utc,0,1150777
+sample,utc_maps,req_ch_utc,0,3223755
+sample,utc_maps,ch_utc,0,1773841
+sample,utc_maps,pillar,0,5535407
+checksums: [
+  natch_utc: 67070004522459,
+  req_ch_utc: 67070004522459,
+  ch_utc: 67070004522459,
+  pillar: 67070004522459
+]
+sample,utc_maps,pillar,1,5819828
+sample,utc_maps,ch_utc,1,1882343
+sample,utc_maps,natch_utc,1,1316894
+sample,utc_maps,req_ch_utc,1,3499227
+sample,utc_maps,req_ch_utc,2,3910979
+sample,utc_maps,ch_utc,2,2394659
+sample,utc_maps,pillar,2,6321716
+sample,utc_maps,natch_utc,2,1421421
+sample,utc_maps,req_ch_utc,3,3464190
+sample,utc_maps,ch_utc,3,1974359
+sample,utc_maps,natch_utc,3,1657589
+sample,utc_maps,pillar,3,6236793
+sample,utc_maps,ch_utc,4,1933903
+sample,utc_maps,pillar,4,5933240
+sample,utc_maps,natch_utc,4,1311962
+sample,utc_maps,req_ch_utc,4,3486640
+sample,utc_maps,pillar,5,5943125
+sample,utc_maps,req_ch_utc,5,2814646
+sample,utc_maps,natch_utc,5,1204647
+sample,utc_maps,ch_utc,5,2022766
+dropped ch_bench_0aa1889d7955b80b

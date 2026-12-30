@@ -1,9 +1,12 @@
 Code.require_file("natch/bench/helpers.ex")
+Code.require_file("extra.exs")
 
 defmodule Compare do
   alias Bench.Helpers
   @opts [timeout: 120_000]
-  @sync System.get_env("SYNC") == "1"
+  @suite System.get_env("BENCH_SUITE", "original")
+  @expanded @suite in ["full", "smoke"]
+  @sync @expanded or System.get_env("SYNC") == "1"
   @insert_settings if(@sync, do: " SETTINGS async_insert=0", else: "")
   @schema [
     id: :uint64,
@@ -19,6 +22,7 @@ defmodule Compare do
   @keys Keyword.keys(@schema)
 
   def start do
+    {:ok, _} = Task.Supervisor.start_link(name: Compare.Workers)
     host = System.fetch_env!("CH_HOST")
     {:ok, ch} = Ch.start_link(hostname: host, port: 8123, database: "default", pool_size: 1)
     {:ok, na} = Natch.start_link(host: host, port: 9000, database: "default")
@@ -35,6 +39,14 @@ defmodule Compare do
     end
 
     c = %{ch: ch, na: na, pi: pi}
+
+    c =
+      if @expanded do
+        Map.merge(c, %{req: ExplorerClient.new(host), lf: LogflareWriter.start(host)})
+      else
+        c
+      end
+
     :rand.seed(:exsss, {61, 37, 11})
     table = "ch_bench_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     IO.puts("scratch #{table}")
@@ -53,7 +65,12 @@ defmodule Compare do
     end
   end
 
-  defp worker(fun), do: Task.async(fun) |> Task.await(:infinity)
+  # Fail inside the table owner's try/after so a worker failure still runs DROP.
+  defp worker(fun) do
+    Task.Supervisor.async_nolink(Compare.Workers, fun) |> Task.await(:infinity)
+  end
+
+  defp trials(n), do: if(@suite == "smoke", do: 1, else: n)
   defp rounds(n), do: if(n >= 1_000_000, do: 5, else: if(n >= 100_000, do: 9, else: 15))
 
   defp print(label, client, t, index) do
@@ -80,13 +97,9 @@ defmodule Compare do
     cases = if maps, do: [{:utc_maps, "SELECT * FROM #{table}", n, rounds(n)}], else: cases
 
     for {label, query, size, reps} <- cases do
-      clients =
-        [:ch, :natch_cols, :natch_rows, :pillar] ++
-          if(label == :grouped, do: [], else: [:ch_unix, :ch_unix_maps])
+      clients = read_clients(label, @expanded)
 
-      clients = if maps, do: [:ch_utc, :natch_utc, :pillar], else: clients
-
-      for i <- 0..reps do
+      for i <- 0..trials(reps) do
         order = Enum.shuffle(clients)
 
         checks =
@@ -114,11 +127,40 @@ defmodule Compare do
     end
   end
 
+  defp read_clients(:utc_maps, expanded) do
+    [:ch_utc, :natch_utc, :pillar] ++ if(expanded, do: [:req_ch_utc], else: [])
+  end
+
+  defp read_clients(label, expanded) do
+    base = [:ch, :natch_cols, :natch_rows, :pillar]
+    unix = if label == :grouped, do: [], else: [:ch_unix, :ch_unix_maps]
+    base ++ unix ++ if(expanded, do: [:req_ch, :ch_zstd], else: [])
+  end
+
+  defp count(%Explorer.DataFrame{} = df), do: Explorer.DataFrame.n_rows(df)
   defp count(rows) when is_list(rows), do: length(rows)
 
   defp count(cols) when is_map(cols) do
     [size] = cols |> Map.values() |> Enum.map(&length/1) |> Enum.uniq()
     size
+  end
+
+  defp read(c, :req_ch, sql), do: ExplorerClient.read(c.req, sql)
+  defp read(c, :req_ch_utc, sql), do: ExplorerClient.rows(read(c, :req_ch, sql))
+
+  defp read(c, :ch_zstd, sql) do
+    result =
+      Ch.query!(c.ch, sql, [],
+        decode: false,
+        timeout: 120_000,
+        settings: [enable_http_compression: 1],
+        headers: [{"accept-encoding", "zstd"}]
+      )
+
+    {"content-encoding", "zstd"} = List.keyfind(result.headers, "content-encoding", 0)
+    data = result.data |> IO.iodata_to_binary() |> :zstd.decompress() |> IO.iodata_to_binary()
+    [_names, _types | rows] = Ch.RowBinary.decode_names_and_types_and_rows(data)
+    rows
   end
 
   defp read(c, :ch, sql), do: Ch.query!(c.ch, sql, [], @opts).rows
@@ -177,6 +219,8 @@ defmodule Compare do
     rows
   end
 
+  defp checksum(%Explorer.DataFrame{} = df, label), do: checksum(ExplorerClient.rows(df), label)
+
   defp checksum(data, label) do
     keys = if label == :grouped, do: [:event_type, :cnt], else: @keys
 
@@ -202,16 +246,39 @@ defmodule Compare do
   defp sum_row(row, sum), do: sum + :erlang.phash2(row)
 
   defp inserts(c, table, n, names) do
-    variants = [:ch, :ch_maps, :ch_unix, :natch_cols, :natch_unix, :natch_rows, :pillar]
+    variants =
+      if @expanded do
+        [:ch_maps, :ch_next, :ch_zstd, :ch_next_zstd, :req_ch, :logflare, :natch_rows, :pillar]
+      else
+        [:ch, :ch_maps, :ch_unix, :natch_cols, :natch_unix, :natch_rows, :pillar]
+      end
+
     clients = Enum.filter(variants, &(names == [] or to_string(&1) in names))
     true = clients != []
 
-    for i <- 0..rounds(n), client <- Enum.shuffle(clients), reduce: nil do
+    for i <- 0..trials(rounds(n)), client <- Enum.shuffle(clients), reduce: nil do
       previous ->
         :erlang.garbage_collect(c.na)
 
         worker(fn ->
           input = prepare(n, client)
+
+          if i == 0 and client in [:ch_next, :logflare] do
+            expected = Ch.RowBinary.encode_rows(lists(input), @types) |> IO.iodata_to_binary()
+
+            encoded =
+              if client == :ch_next, do: ChNext.encode(input), else: LogflareWriter.encode(input)
+
+            ^expected = IO.iodata_to_binary(encoded)
+
+            if client == :ch_next do
+              body = "INSERT INTO #{table}#{@insert_settings} FORMAT RowBinary\n" <> expected
+              compressed = :zstd.compress(body)
+              ^body = IO.iodata_to_binary(:zstd.decompress(compressed))
+              IO.puts("bytes,#{n},#{byte_size(body)},#{IO.iodata_length(compressed)}")
+            end
+          end
+
           :erlang.garbage_collect()
           {elapsed, :ok} = :timer.tc(fn -> write(c, table, client, input) end)
           print("insert_#{n}", client, elapsed, i)
@@ -250,6 +317,32 @@ defmodule Compare do
     Enum.map(rows, fn r ->
       [r.id, r.user_id, r.event_type, r.timestamp, r.value, r.count, r.metadata]
     end)
+  end
+
+  defp write(c, table, :req_ch, rows), do: ExplorerClient.write(c.req, table, rows)
+  defp write(c, table, :logflare, rows), do: LogflareWriter.write(c.lf, table, rows)
+
+  defp write(c, table, client, rows) when client in [:ch_next, :ch_zstd, :ch_next_zstd] do
+    data =
+      if client == :ch_zstd,
+        do: Ch.RowBinary.encode_rows(lists(rows), @types),
+        else: ChNext.encode(rows)
+
+    body = ["INSERT INTO #{table}#{@insert_settings} FORMAT RowBinary\n", data]
+
+    if client == :ch_next do
+      Ch.query!(c.ch, body, [], @opts)
+    else
+      payload = :zstd.compress(body)
+
+      Ch.query!(c.ch, payload, [],
+        command: :insert,
+        headers: [{"content-encoding", "zstd"}],
+        timeout: 120_000
+      )
+    end
+
+    :ok
   end
 
   defp write(c, table, :ch_maps, rows), do: write(c, table, :ch, lists(rows))

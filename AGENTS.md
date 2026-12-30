@@ -1,3 +1,9 @@
+## Rerun the client benchmarks
+
+For this branch, follow [bench/clients/README.md](bench/clients/README.md).
+Run the smoke check first, then the full suite unless the request specifies the original comparison.
+Keep new output separate from the recorded samples. Report the revision, host and server versions, trial counts, medians, checks and any differences from the recorded setup.
+
 ## Agent skills
 
 ### Issue tracker

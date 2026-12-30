@@ -8,7 +8,10 @@ defmodule Comparison.MixProject do
       deps: [
         {:ch, path: "../.."},
         {:natch, path: "natch"},
-        {:pillar, "== 0.40.0"}
+        {:pillar, "== 0.40.0"},
+        {:req_ch, "== 0.2.0"},
+        {:explorer, "~> 0.11"},
+        {:finch, "== 0.25.0"}
       ]
     ]
   end
