@@ -19,7 +19,7 @@ All variants start with the same atom-keyed Elixir maps, including DateTime valu
 | Natch row maps | 14.39 | 193.60 | 2,426.35 |
 | Pillar | 49.40 | 504.37 | 5,790.17 |
 
-ReqCH includes building an Explorer DataFrame from the maps and serializing Parquet. Logflare uses its RowBinary functions and gzip HTTP writer with this schema in place of its normal event schema. Ch next is specific to the generated values. The [earlier comparison](results.md) also tested prepared lists and columns.
+ReqCH includes building an Explorer DataFrame from the maps and serializing Parquet. Logflare uses its RowBinary functions and gzip HTTP writer with this schema in place of its normal event schema. The [log comparison](logs/README.md) tests Logflare’s 21-column schema and Rust mapper with matching gzip settings. Ch next is specific to the generated values. The [earlier comparison](results.md) also tested prepared lists and columns.
 
 ### Zstandard request size
 

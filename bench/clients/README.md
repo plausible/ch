@@ -2,6 +2,8 @@
 
 [Expanded results](expanded.md) compare Ch, Ch next, Zstandard, Logflare, ReqCH with Explorer, Natch and Pillar. The [original comparison](results.md) backs the three-client numbers in the [Natch discussion](https://github.com/Intellection/natch/commit/ba632034ef280e0db1ef75daf20f77b622ad4572#commitcomment-217938731). No changes to the driver are required.
 
+For Logflare, use the [21-column log comparison](logs/README.md). It runs their synthetic events, Rust mapper and HTTP writer against ClickHouse.
+
 For the cross-language pageview, ch-go and ch-bench workloads, see the [separate setup](../ch-bench/README.md) and [results](../ch-bench/results.md).
 
 For the follow-up measurements, see [RowBinary allocation and process handoff](probes/README.md) and [streamed Zstandard on limited links](probes/zstd/README.md).

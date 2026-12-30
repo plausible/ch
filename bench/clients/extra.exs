@@ -5,7 +5,7 @@ defmodule Logflare.Backends.Backend do
 end
 
 defmodule Logflare.LogEvent do
-  defstruct [:event_type, :id, :body, :source_uuid, :source_name, :ingested_at]
+  defstruct [:event_type, :id, :body, :source_uuid, :source_name, :ingested_at, :day_bucket]
 end
 
 for mod <-

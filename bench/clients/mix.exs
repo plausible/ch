@@ -11,6 +11,7 @@ defmodule Comparison.MixProject do
         {:pillar, "== 0.40.0"},
         {:req_ch, "== 0.2.0"},
         {:explorer, "~> 0.11"},
+        {:typed_ecto_schema, "== 0.5.0"},
         {:finch, "== 0.25.0"}
       ]
     ]
