@@ -230,19 +230,30 @@ defmodule Ch.RowBinary do
   end
 
   for size <- [16, 32, 64, 128, 256] do
-    unsigned_max = (1 <<< size) - 1
-    signed_min = -(1 <<< (size - 1))
-    signed_max = (1 <<< (size - 1)) - 1
     uint = :"u#{size}"
     int = :"i#{size}"
 
-    def encode(unquote(uint), u) when is_integer(u) and u >= 0 and u <= unquote(unsigned_max) do
-      <<u::unquote(size)-little>>
-    end
+    if size == 64 do
+      def encode(:u64, u) when is_integer(u) and :erlang.bsr(u, 64) == 0 do
+        <<u::64-little>>
+      end
 
-    def encode(unquote(int), i)
-        when is_integer(i) and i >= unquote(signed_min) and i <= unquote(signed_max) do
-      <<i::unquote(size)-little-signed>>
+      def encode(:i64, i) when is_integer(i) and :erlang.bsr(i, 63) in [0, -1] do
+        <<i::64-little-signed>>
+      end
+    else
+      unsigned_max = (1 <<< size) - 1
+      signed_min = -(1 <<< (size - 1))
+      signed_max = (1 <<< (size - 1)) - 1
+
+      def encode(unquote(uint), u) when is_integer(u) and u >= 0 and u <= unquote(unsigned_max) do
+        <<u::unquote(size)-little>>
+      end
+
+      def encode(unquote(int), i)
+          when is_integer(i) and i >= unquote(signed_min) and i <= unquote(signed_max) do
+        <<i::unquote(size)-little-signed>>
+      end
     end
 
     def encode(unquote(uint), nil), do: <<0::unquote(size)>>
