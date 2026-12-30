@@ -1,0 +1,2128 @@
+diff --git a/build-local.sh b/build-local.sh
+new file mode 100644
+index 0000000..06b6ad6
+--- /dev/null
++++ b/build-local.sh
+@@ -0,0 +1,35 @@
++#!/usr/bin/env bash
++# Build on the host. Run bench/clients/setup.sh in the Ch checkout first.
++set -euo pipefail
++cd "$(dirname "$0")"
++: "${CH_CLIENTS:?Set CH_CLIENTS to the absolute path of bench/clients in the Ch checkout}"
++out="$PWD/bin/ch-local"
++mkdir -p "$out/ch-java"
++make ch-bench-elixir
++go build -mod=readonly -o "$out/local-go" ./local-go
++go build -mod=readonly -tags mailru -o "$out/local-mailru" ./local-go
++(cd local-insert && go build -mod=readonly -o ../bin/ch-go-insert .)
++
++export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$out/target}"
++for client in ch-bench-rust ch-bench-rust-driver ch-bench-rust-http; do
++  (cd "$client" && RUSTFLAGS="-C target-cpu=native" cargo build --release --locked --bin "$client-warm")
++  cp "$CARGO_TARGET_DIR/release/$client-warm" "$out/$client"
++done
++
++native="$CH_CLIENTS/natch/native"
++src="$native/clickhouse-cpp"
++build="$native/natch_fine/_build/prod/clickhouse-cpp"
++openssl="${OPENSSL_PREFIX:-/opt/homebrew}"
++c++ -std=c++17 -O3 -DNDEBUG -I"$src" -I"$src/contrib/absl" -I"$src/contrib/zstd" \
++  -I"$openssl/include" ch-bench-cpp/warm.cpp "$build/clickhouse/libclickhouse-cpp-lib.a" \
++  "$build"/contrib/{absl/absl/libabsl_int128,cityhash/cityhash/libcityhash,lz4/lz4/liblz4,zstd/zstd/libzstdstatic}.a \
++  -L"$openssl/lib" -lssl -lcrypto -o "$out/cpp"
++
++python3.13 -m venv "$out/venv"
++"$out/venv/bin/python" -m pip install clickhouse-driver==0.2.11
++if [[ ! -f "$out/client.jar" ]]; then
++  ver=0.3.2-patch10
++  curl -fsSL "https://github.com/ClickHouse/clickhouse-jdbc/releases/download/v$ver/clickhouse-jdbc-$ver-all.jar" -o "$out/client.jar"
++fi
++echo "dc724aa5d42ab4b65a7955f13f552946a9454ca903a4bff78960d15316345511  $out/client.jar" | shasum -a 256 -c -
++javac -cp "$out/client.jar" -d "$out/ch-java" ch-bench-java/Warm.java
+diff --git a/ch-bench-cpp/warm.cpp b/ch-bench-cpp/warm.cpp
+new file mode 100644
+index 0000000..042a32d
+--- /dev/null
++++ b/ch-bench-cpp/warm.cpp
+@@ -0,0 +1,110 @@
++#include <clickhouse/client.h>
++#include <algorithm>
++#include <chrono>
++#include <cstdlib>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++
++using namespace clickhouse;
++
++static std::string option(const char* key, const char* fallback) {
++    const auto value = std::getenv(key);
++    return value ? value : fallback;
++}
++
++static void prepare(Block& block, uint64_t rows) {
++    auto site_id = std::make_shared<ColumnUInt64>();
++    auto name = std::make_shared<ColumnString>();
++    auto hostname = std::make_shared<ColumnString>();
++    auto pathname = std::make_shared<ColumnString>();
++    auto user_id = std::make_shared<ColumnUInt64>();
++    auto session_id = std::make_shared<ColumnUInt64>();
++    auto ts = std::make_shared<ColumnUInt32>();
++    auto referrer_source = std::make_shared<ColumnString>();
++    auto country_code = std::make_shared<ColumnString>();
++    auto browser = std::make_shared<ColumnString>();
++    const char* referrers[] = {"Google", "Direct", "GitHub", "Bing"};
++    const char* countries[] = {"US", "GB", "DE"};
++    const char* browsers[] = {"Chrome", "Safari", "Firefox", "Edge", "Other"};
++    for (uint64_t i = 0; i < rows; ++i) {
++        site_id->Append(1 + i % 100);
++        name->Append("pageview");
++        hostname->Append("site" + std::to_string(i % 100) + ".example");
++        pathname->Append("/articles/" + std::to_string(i % 10000));
++        user_id->Append(1000003 * i + 17);
++        session_id->Append(1000033 * (i / 3) + 19);
++        ts->Append(1704067200 + i % 86400);
++        referrer_source->Append(referrers[i % 4]);
++        country_code->Append(countries[i % 3]);
++        browser->Append(browsers[i % 5]);
++    }
++    block.AppendColumn("site_id", site_id);
++    block.AppendColumn("name", name);
++    block.AppendColumn("hostname", hostname);
++    block.AppendColumn("pathname", pathname);
++    block.AppendColumn("user_id", user_id);
++    block.AppendColumn("session_id", session_id);
++    block.AppendColumn("ts", ts);
++    block.AppendColumn("referrer_source", referrer_source);
++    block.AppendColumn("country_code", country_code);
++    block.AppendColumn("browser", browser);
++}
++
++static auto read_rows(Client& client, uint64_t rows, const std::string& table) {
++    const std::string query = table.empty()
++        ? "SELECT number FROM system.numbers_mt LIMIT " + std::to_string(rows)
++        : "SELECT * FROM " + table;
++    uint64_t count = 0;
++    const auto start = std::chrono::steady_clock::now();
++    client.Select(query, [&count](const Block& block) { count += block.GetRowCount(); });
++    const auto elapsed = std::chrono::steady_clock::now() - start;
++    if (count != rows)
++        throw std::runtime_error("Unexpected row count: " + std::to_string(count));
++    return std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
++}
++
++int main(int argc, char** argv) try {
++    if (argc != 3)
++        throw std::invalid_argument("Expected ROWS RUNS");
++    const auto rows = std::stoll(argv[1]);
++    const int runs = std::stoi(argv[2]);
++    if (rows < 1 || runs < 1)
++        throw std::invalid_argument("ROWS and RUNS must be positive");
++
++    const auto mode = option("CH_CASE", "read");
++    if (mode != "events-write" && mode != "events-read" && mode != "read")
++        throw std::invalid_argument("Invalid CH_CASE");
++    const std::string table = mode == "read" ? "" : option("CH_TABLE", "");
++    if (mode != "read" && (table.empty() ||
++        table.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos))
++        throw std::invalid_argument("Expected a simple table name in CH_TABLE");
++
++    Client client(ClientOptions().SetHost(option("CH_HOST", "127.0.0.1")));
++    Block input;
++    if (mode == "events-write") {
++        client.Execute("SET async_insert=0");
++        prepare(input, rows);
++        if (input.GetRowCount() != static_cast<uint64_t>(rows))
++            throw std::runtime_error("Wrong input size");
++        client.Insert(table, input);
++    } else {
++        read_rows(client, table.empty() ? std::min(rows, 1'200'000LL) : rows, table);
++    }
++    for (int trial = 1; trial <= runs; ++trial) {
++        long long elapsed;
++        if (mode == "events-write") {
++            const auto start = std::chrono::steady_clock::now();
++            client.Insert(table, input);
++            elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
++                std::chrono::steady_clock::now() - start).count();
++        } else {
++            elapsed = read_rows(client, rows, table);
++        }
++        std::cout << "clickhouse-cpp," << mode << ',' << rows << ',' << trial << ',' << elapsed << std::endl;
++    }
++    return 0;
++} catch (const std::exception& ex) {
++    std::cerr << ex.what() << '\n';
++    return 1;
++}
+diff --git a/ch-bench-elixir/others.exs b/ch-bench-elixir/others.exs
+new file mode 100644
+index 0000000..8b873bf
+--- /dev/null
++++ b/ch-bench-elixir/others.exs
+@@ -0,0 +1,222 @@
++# Run from the Ch comparison project's bench/clients directory.
++Code.require_file(Path.expand("extra.exs"))
++
++defmodule PageviewClients do
++  alias Logflare.Backends.Adaptor.ClickHouseAdaptor.Ingester
++  alias Logflare.Backends.Adaptor.ClickHouseAdaptor.RowBinaryEncoder, as: RB
++
++  @schema [
++    site_id: :uint64,
++    name: :string,
++    hostname: :string,
++    pathname: :string,
++    user_id: :uint64,
++    session_id: :uint64,
++    ts: :uint32,
++    referrer_source: :string,
++    country_code: :string,
++    browser: :string
++  ]
++  @keys Keyword.keys(@schema)
++  @types [:u64, :string, :string, :string, :u64, :u64, :u32, :string, :string, :string]
++
++  def main([client, size, repeats]) do
++    host = System.get_env("CH_HOST", "127.0.0.1")
++    table = System.fetch_env!("CH_TABLE")
++    mode = System.fetch_env!("CH_CASE")
++    rows = String.to_integer(size)
++    runs = String.to_integer(repeats)
++    true = rows > 0 and runs > 0
++    true = Regex.match?(~r/\Ach_cross_[a-z0-9_]+\z/, table)
++    conn = connect(client, host)
++
++    fun =
++      case mode do
++        "events-write" ->
++          data = prepare(client, rows)
++
++          if client in ~w(logflare ch-next ch-next-zstd ch-flat),
++            do: verify_encoder(client, Enum.take(data, 128))
++
++          fn -> :ok = write(client, conn, table, data) end
++
++        "events-read" ->
++          sql = "SELECT * FROM #{table}"
++          fn -> ^rows = read(client, conn, sql) end
++      end
++
++    fun.()
++
++    for trial <- 1..runs do
++      {us, _} = :timer.tc(fun)
++      IO.puts("#{client},#{mode},#{rows},#{trial},#{us}")
++    end
++  end
++
++  defp connect("natch", host) do
++    {:ok, conn} = Natch.start_link(host: host, port: 9000, database: "default")
++    :ok = Natch.execute(conn, "SET async_insert=0")
++    conn
++  end
++
++  defp connect("pillar", host), do: Pillar.Connection.new("http://#{host}:8123/default")
++  defp connect("req_ch", host), do: ExplorerClient.new(host)
++  defp connect("logflare", host), do: LogflareWriter.start(host)
++
++  defp connect(client, host)
++       when client in ~w(ch-zstd ch-next ch-next-zstd ch-flat ch-prepared ch-query) do
++    {:ok, conn} = Ch.start_link(hostname: host, port: 8123, database: "default", pool_size: 1)
++    conn
++  end
++
++  defp prepare(client, n) do
++    data = for i <- 0..(n - 1), do: pageview(i)
++
++    case client do
++      "ch-prepared" ->
++        data |> Ch.RowBinary.encode_rows(@types) |> IO.iodata_to_binary()
++
++      "natch" ->
++        Map.new(Enum.with_index(@keys), fn {key, i} ->
++          {key, Enum.map(data, &Enum.at(&1, i))}
++        end)
++
++      c when c in ["req_ch", "pillar"] ->
++        Enum.map(data, &Map.new(Enum.zip(@keys, &1)))
++
++      _ ->
++        data
++    end
++  end
++
++  defp pageview(i) do
++    [
++      1 + rem(i, 100),
++      "pageview",
++      "site#{rem(i, 100)}.example",
++      "/articles/#{rem(i, 10000)}",
++      1_000_003 * i + 17,
++      1_000_033 * div(i, 3) + 19,
++      1_704_067_200 + rem(i, 86400),
++      elem({"Google", "Direct", "GitHub", "Bing"}, rem(i, 4)),
++      elem({"US", "GB", "DE"}, rem(i, 3)),
++      elem({"Chrome", "Safari", "Firefox", "Edge", "Other"}, rem(i, 5))
++    ]
++  end
++
++  defp read("natch", conn, sql) do
++    cols = Natch.select_cols!(conn, sql)
++    true = map_size(cols) == length(@keys)
++    length(cols.site_id)
++  end
++
++  defp read("pillar", conn, sql) do
++    {:ok, rows} = Pillar.select(conn, sql, %{}, %{timeout: 120_000})
++    length(rows)
++  end
++
++  defp read("req_ch", conn, sql) do
++    conn |> ExplorerClient.read(sql) |> Explorer.DataFrame.n_rows()
++  end
++
++  defp read("ch-query", conn, sql) do
++    length(Ch.query!(conn, sql, [], timeout: :infinity).rows)
++  end
++
++  defp read("ch-zstd", conn, sql) do
++    result =
++      Ch.query!(conn, sql, [],
++        decode: false,
++        timeout: :infinity,
++        settings: [enable_http_compression: 1],
++        headers: [{"accept-encoding", "zstd"}]
++      )
++
++    {"content-encoding", "zstd"} = List.keyfind(result.headers, "content-encoding", 0)
++    data = result.data |> IO.iodata_to_binary() |> :zstd.decompress() |> IO.iodata_to_binary()
++    [_names, _types | rows] = Ch.RowBinary.decode_names_and_types_and_rows(data)
++    length(rows)
++  end
++
++  defp write("natch", conn, table, data), do: Natch.insert_cols!(conn, table, data, @schema)
++  defp write("req_ch", conn, table, data), do: ExplorerClient.write(conn, table, data)
++
++  defp write("pillar", conn, table, data) do
++    {:ok, _} =
++      Pillar.insert_to_table(conn, table <> " SETTINGS async_insert=0", data, %{timeout: 120_000})
++
++    :ok
++  end
++
++  defp write("logflare", conn, table, rows) do
++    body = :zlib.gzip(encode("logflare", rows))
++
++    Ingester.insert_compressed(conn, table, :log, body,
++      query: "INSERT INTO default.#{table} FORMAT RowBinary",
++      async_insert: 0
++    )
++  end
++
++  defp write(client, conn, table, rows)
++       when client in ~w(ch-next ch-zstd ch-next-zstd ch-prepared ch-flat) do
++    body = [
++      "INSERT INTO #{table} SETTINGS async_insert=0 FORMAT RowBinary\n",
++      encode(client, rows)
++    ]
++
++    if client in ~w(ch-zstd ch-next-zstd) do
++      Ch.query!(conn, :zstd.compress(body), [],
++        command: :insert,
++        headers: [{"content-encoding", "zstd"}],
++        timeout: :infinity
++      )
++    else
++      Ch.query!(conn, body, [], timeout: :infinity)
++    end
++
++    :ok
++  end
++
++  defp verify_encoder(client, rows) do
++    expected = Ch.RowBinary.encode_rows(rows, @types) |> IO.iodata_to_binary()
++    ^expected = encode(client, rows) |> IO.iodata_to_binary()
++  end
++
++  defp encode("ch-next-zstd", rows), do: encode("ch-next", rows)
++  defp encode("ch-prepared", bytes), do: bytes
++
++  defp encode("ch-flat", rows),
++    do: rows |> Ch.RowBinary.encode_rows(@types) |> IO.iodata_to_binary()
++
++  defp encode("ch-zstd", rows), do: Ch.RowBinary.encode_rows(rows, @types)
++
++  defp encode("logflare", rows) do
++    Enum.map(rows, fn [site, name, host, path, user, session, ts, ref, country, browser] ->
++      [
++        RB.uint64(site),
++        RB.string(name),
++        RB.string(host),
++        RB.string(path),
++        RB.uint64(user),
++        RB.uint64(session),
++        RB.uint32(ts),
++        RB.string(ref),
++        RB.string(country),
++        RB.string(browser)
++      ]
++    end)
++  end
++
++  # The fixture bounds each string to less than 128 bytes, so lengths use one byte.
++  defp encode("ch-next", rows) do
++    Enum.reduce(rows, <<>>, fn [site, name, host, path, user, session, ts, ref, country, browser],
++                               acc ->
++      <<acc::binary, site::64-little, byte_size(name), name::binary, byte_size(host),
++        host::binary, byte_size(path), path::binary, user::64-little, session::64-little,
++        ts::32-little, byte_size(ref), ref::binary, byte_size(country), country::binary,
++        byte_size(browser), browser::binary>>
++    end)
++  end
++end
++
++PageviewClients.main(System.argv())
+diff --git a/ch-bench-java/Warm.java b/ch-bench-java/Warm.java
+new file mode 100644
+index 0000000..69baa5b
+--- /dev/null
++++ b/ch-bench-java/Warm.java
+@@ -0,0 +1,152 @@
++import com.clickhouse.client.*;
++import static com.clickhouse.client.data.BinaryStreamUtils.*;
++
++import java.sql.*;
++import java.util.concurrent.TimeUnit;
++
++/** One process and connection per client, with one untimed warmup. */
++public class Warm {
++    private static final String[] REFERRERS = {"Google", "Direct", "GitHub", "Bing"};
++    private static final String[] COUNTRIES = {"US", "GB", "DE"};
++    private static final String[] BROWSERS = {"Chrome", "Safari", "Firefox", "Edge", "Other"};
++
++    record Event(long site, String name, String host, String path, long user, long session,
++                 int ts, String referrer, String country, String browser) {
++        Event(int i) {
++            this(1 + i % 100, "pageview", "site" + (i % 100) + ".example",
++                 "/articles/" + (i % 10000), 1000003L * i + 17, 1000033L * (i / 3) + 19,
++                 1704067200 + i % 86400, REFERRERS[i % 4], COUNTRIES[i % 3], BROWSERS[i % 5]);
++        }
++    }
++
++    static long javaRead(ClickHouseClient client, ClickHouseNode server, String sql, boolean events)
++            throws Exception {
++        long count = 0;
++        try (ClickHouseResponse result = client.connect(server).query(sql).executeAndWait()) {
++            for (ClickHouseRecord row : result.records()) {
++                row.getValue(0).asLong();
++                if (events) {
++                    row.getValue(1).asString();
++                    row.getValue(2).asString();
++                    row.getValue(3).asString();
++                    row.getValue(4).asLong();
++                    row.getValue(5).asLong();
++                    row.getValue(6).asLong();
++                    row.getValue(7).asString();
++                    row.getValue(8).asString();
++                    row.getValue(9).asString();
++                }
++                count++;
++            }
++        }
++        return count;
++    }
++
++    static long jdbcRead(Connection conn, String sql, boolean events) throws SQLException {
++        long count = 0;
++        try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(sql)) {
++            while (rs.next()) {
++                rs.getLong(1);
++                if (events) {
++                    rs.getString(2);
++                    rs.getString(3);
++                    rs.getString(4);
++                    rs.getLong(5);
++                    rs.getLong(6);
++                    rs.getLong(7);
++                    rs.getString(8);
++                    rs.getString(9);
++                    rs.getString(10);
++                }
++                count++;
++            }
++        }
++        return count;
++    }
++
++    static long javaWrite(ClickHouseClient client, ClickHouseNode server, String table, Event[] data)
++            throws Exception {
++        try (ClickHouseResponse result = client.connect(server).write().table(table)
++                .format(ClickHouseFormat.RowBinary).set("async_insert", 0)
++                .data(out -> {
++                    for (Event r : data) {
++                        writeInt64(out, r.site);
++                        writeString(out, r.name);
++                        writeString(out, r.host);
++                        writeString(out, r.path);
++                        writeInt64(out, r.user);
++                        writeInt64(out, r.session);
++                        writeInt32(out, r.ts);
++                        writeString(out, r.referrer);
++                        writeString(out, r.country);
++                        writeString(out, r.browser);
++                    }
++                }).executeAndWait()) {
++            return result.getSummary().getWrittenRows();
++        }
++    }
++
++    static long jdbcWrite(PreparedStatement ps, Event[] data) throws SQLException {
++        for (Event r : data) {
++            ps.setLong(1, r.site);
++            ps.setString(2, r.name);
++            ps.setString(3, r.host);
++            ps.setString(4, r.path);
++            ps.setLong(5, r.user);
++            ps.setLong(6, r.session);
++            ps.setInt(7, r.ts);
++            ps.setString(8, r.referrer);
++            ps.setString(9, r.country);
++            ps.setString(10, r.browser);
++            ps.addBatch();
++        }
++        int[] result = ps.executeBatch();
++        for (int affected : result)
++            if (affected != 1 && affected != Statement.SUCCESS_NO_INFO)
++                throw new SQLException("Unexpected batch count " + affected);
++        return result.length;
++    }
++
++    public static void main(String[] args) throws Exception {
++        String kind = args[0];
++        long rows = Long.parseLong(args[1]);
++        int runs = Integer.parseInt(args[2]);
++        if (!(kind.equals("java") || kind.equals("jdbc")) || rows < 1 || runs < 1)
++            throw new IllegalArgumentException("Expected java|jdbc ROWS RUNS");
++        String mode = System.getenv().getOrDefault("CH_CASE", "read");
++        boolean write = mode.equals("events-write");
++        boolean events = mode.equals("events-read") || write;
++        String table = System.getenv().getOrDefault("CH_TABLE", "");
++        if ((!events && !mode.equals("read")) || (events && !table.matches("[A-Za-z_][A-Za-z0-9_]*")))
++            throw new IllegalArgumentException("Check CH_CASE and CH_TABLE");
++
++        Event[] input = new Event[write ? Math.toIntExact(rows) : 0];
++        for (int i = 0; i < input.length; i++) input[i] = new Event(i);
++        String host = System.getenv().getOrDefault("CH_HOST", "127.0.0.1");
++        String url = "http://" + host + ":8123?!compress&format=RowBinaryWithNamesAndTypes";
++        boolean jdbc = kind.equals("jdbc");
++        // addBatch buffers the entire request until executeBatch. The default 512 x
++        // 8192-byte queue stalls before 150k rows. Leave room for 32 MiB.
++        if (jdbc && write) url += "&max_queued_buffers=4096&custom_http_params=async_insert%3D0";
++        ClickHouseNode server = ClickHouseNode.of(url);
++        try (Connection conn = jdbc ? DriverManager.getConnection("jdbc:ch:" + url) : null;
++             ClickHouseClient client = jdbc ? null : ClickHouseClient.newInstance(server.getProtocol());
++             PreparedStatement ps = jdbc && write ? conn.prepareStatement(
++                 "INSERT INTO " + table + " VALUES (?,?,?,?,?,?,?,?,?,?)") : null) {
++            if (ps != null && !ps.getClass().getSimpleName().equals("InputBasedPreparedStatement"))
++                throw new IllegalStateException("JDBC fell back to per-row inserts: " + ps.getClass());
++            for (int trial = 0; trial <= runs; trial++) {
++                long n = !events && trial == 0 ? Math.min(rows, 1200000) : rows;
++                String sql = events ? "SELECT * FROM " + table
++                                    : "SELECT number FROM system.numbers_mt LIMIT " + n;
++                long start = System.nanoTime();
++                long count;
++                if (write) count = jdbc ? jdbcWrite(ps, input) : javaWrite(client, server, table, input);
++                else count = jdbc ? jdbcRead(conn, sql, events) : javaRead(client, server, sql, events);
++                long us = TimeUnit.NANOSECONDS.toMicros(System.nanoTime() - start);
++                if (count != n) throw new IllegalStateException("Expected " + n + " rows, got " + count);
++                if (trial > 0) System.out.printf("%s,%s,%d,%d,%d%n", kind, mode, rows, trial, us);
++            }
++        }
++    }
++}
+diff --git a/ch-bench-python/warm.py b/ch-bench-python/warm.py
+new file mode 100644
+index 0000000..8ca93d1
+--- /dev/null
++++ b/ch-bench-python/warm.py
+@@ -0,0 +1,66 @@
++"""Run ch-bench-python with a warm connection and verify every result."""
++import os
++import re
++import sys
++from time import perf_counter_ns
++
++from clickhouse_driver import Client
++
++
++def event(i):
++    return (
++        1 + i % 100,
++        "pageview",
++        f"site{i % 100}.example",
++        f"/articles/{i % 10000}",
++        1000003 * i + 17,
++        1000033 * (i // 3) + 19,
++        1704067200 + i % 86400,
++        ("Google", "Direct", "GitHub", "Bing")[i % 4],
++        ("US", "GB", "DE")[i % 3],
++        ("Chrome", "Safari", "Firefox", "Edge", "Other")[i % 5],
++    )
++
++
++def read(client, rows, table):
++    query = f"SELECT * FROM {table}" if table else f"SELECT number FROM system.numbers_mt LIMIT {rows}"
++    start = perf_counter_ns()
++    count = sum(1 for _ in client.execute_iter(query))
++    elapsed = (perf_counter_ns() - start) // 1000
++    if count != rows:
++        raise RuntimeError(f"Expected {rows} rows, received {count}")
++    return elapsed
++
++
++def write(client, data, table):
++    query = f"INSERT INTO {table} VALUES"
++    start = perf_counter_ns()
++    count = client.execute(query, data, settings={"async_insert": 0})
++    elapsed = (perf_counter_ns() - start) // 1000
++    if count != len(data):
++        raise RuntimeError(f"Expected {len(data)} rows, sent {count}")
++    return elapsed
++
++
++if __name__ == "__main__":
++    rows, runs = map(int, sys.argv[1:])
++    if rows < 1 or runs < 1:
++        sys.exit("ROWS and RUNS must be positive")
++    mode = os.getenv("CH_CASE", "read")
++    if mode not in ("read", "events-read", "events-write"):
++        sys.exit("Invalid CH_CASE")
++    table = "" if mode == "read" else os.getenv("CH_TABLE", "")
++    if mode != "read" and not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", table):
++        sys.exit("Expected a simple table name in CH_TABLE")
++    client = Client(host=os.getenv("CH_HOST", "127.0.0.1"))
++    try:
++        if mode == "events-write":
++            data = [event(i) for i in range(rows)]
++            write(client, data, table)
++        else:
++            read(client, rows if table else min(rows, 1_200_000), table)
++        for trial in range(1, runs + 1):
++            elapsed = write(client, data, table) if mode == "events-write" else read(client, rows, table)
++            print(f"clickhouse-driver,{mode},{rows},{trial},{elapsed}", flush=True)
++    finally:
++        client.disconnect()
+diff --git a/ch-bench-rust-driver/Cargo.lock b/ch-bench-rust-driver/Cargo.lock
+index a3ba328..dc2c432 100644
+--- a/ch-bench-rust-driver/Cargo.lock
++++ b/ch-bench-rust-driver/Cargo.lock
+@@ -1,6 +1,6 @@
+ # This file is automatically @generated by Cargo.
+ # It is not intended for manual editing.
+-version = 3
++version = 4
+ 
+ [[package]]
+ name = "autocfg"
+@@ -359,9 +359,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "lz4"
+-version = "1.23.2"
++version = "1.24.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "aac20ed6991e01bf6a2e68cc73df2b389707403662a8ba89f68511fb340f724c"
++checksum = "7e9e2dd86df36ce760a60f6ff6ad526f7ba1f14ba0356f8254fb6905e6494df1"
+ dependencies = [
+  "libc",
+  "lz4-sys",
+diff --git a/ch-bench-rust-driver/src/bin/ch-bench-rust-driver-warm.rs b/ch-bench-rust-driver/src/bin/ch-bench-rust-driver-warm.rs
+new file mode 100644
+index 0000000..c10d2fa
+--- /dev/null
++++ b/ch-bench-rust-driver/src/bin/ch-bench-rust-driver-warm.rs
+@@ -0,0 +1,69 @@
++use clickhouse_driver::prelude::*;
++use std::{error::Error, time::Instant};
++
++#[path = "../../../rust_bench.rs"]
++mod bench;
++
++#[tokio::main]
++async fn main() -> Result<(), Box<dyn Error>> {
++    let database_url = format!("tcp://{}:9000?compression=none", bench::host());
++    let pool = Pool::create(database_url.as_str())?;
++    let mut conn = pool.connection().await?;
++    let bench = bench::Bench::new();
++    if bench.case == "events-write" {
++        conn.execute("SET async_insert=0").await?;
++    }
++    for (trial, rows) in bench.trials() {
++        if bench.case == "events-write" {
++            let (
++                site_id,
++                name,
++                hostname,
++                pathname,
++                user_id,
++                session_id,
++                ts,
++                referrer_source,
++                country_code,
++                browser,
++            ): (
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++            ) = bench::events(rows).collect();
++            let start = Instant::now();
++            let block = Block::new(&bench.table)
++                .add("site_id", site_id)
++                .add("name", name)
++                .add("hostname", hostname)
++                .add("pathname", pathname)
++                .add("user_id", user_id)
++                .add("session_id", session_id)
++                .add("ts", ts)
++                .add("referrer_source", referrer_source)
++                .add("country_code", country_code)
++                .add("browser", browser);
++            let total = block.row_count() as u64;
++            let mut insert = conn.insert(&block).await?;
++            insert.commit().await?;
++            bench.report("clickhouse-driver-rust", trial, rows, total, start);
++            continue;
++        }
++        let sql = bench.query(rows);
++        let mut total = 0;
++        let start = Instant::now();
++        let mut result = conn.query(sql.as_str()).await?;
++        while let Some(block) = result.next().await? {
++            total += block.row_count();
++        }
++        bench.report("clickhouse-driver-rust", trial, rows, total, start);
++    }
++    Ok(())
++}
+diff --git a/ch-bench-rust-http/src/bin/ch-bench-rust-http-warm.rs b/ch-bench-rust-http/src/bin/ch-bench-rust-http-warm.rs
+new file mode 100644
+index 0000000..3304408
+--- /dev/null
++++ b/ch-bench-rust-http/src/bin/ch-bench-rust-http-warm.rs
+@@ -0,0 +1,94 @@
++use clickhouse::{error::Result, Client, Row};
++use serde::{Deserialize, Serialize};
++use std::time::Instant;
++
++#[path = "../../../rust_bench.rs"]
++mod bench;
++
++#[derive(Row, Deserialize)]
++struct Data {
++    no: u64,
++}
++
++#[derive(Row, Serialize, Deserialize)]
++struct Event {
++    site_id: u64,
++    name: String,
++    hostname: String,
++    pathname: String,
++    user_id: u64,
++    session_id: u64,
++    ts: u32,
++    referrer_source: String,
++    country_code: String,
++    browser: String,
++}
++
++#[tokio::main]
++async fn main() -> Result<()> {
++    let client = Client::default().with_url(format!("http://{}:8123", bench::host()));
++    let bench = bench::Bench::new();
++    for (trial, rows) in bench.trials() {
++        if bench.case == "events-write" {
++            let prepared: Vec<Event> = bench::events(rows)
++                .map(
++                    |(
++                        site_id,
++                        name,
++                        hostname,
++                        pathname,
++                        user_id,
++                        session_id,
++                        ts,
++                        referrer_source,
++                        country_code,
++                        browser,
++                    )| Event {
++                        site_id,
++                        name,
++                        hostname,
++                        pathname,
++                        user_id,
++                        session_id,
++                        ts,
++                        referrer_source,
++                        country_code,
++                        browser,
++                    },
++                )
++                .collect();
++            let start = Instant::now();
++            let mut insert = client.insert::<Event>(&bench.table)?;
++            for event in &prepared {
++                insert.write(event).await?;
++            }
++            insert.end().await?;
++            bench.report(
++                "clickhouse-rust-http",
++                trial,
++                rows,
++                prepared.len() as u64,
++                start,
++            );
++            continue;
++        }
++        let sql = bench.query(rows);
++        let mut total = 0;
++        let start = Instant::now();
++        if bench.case == "events-read" {
++            let mut cursor = client.query(&sql).fetch::<Event>()?;
++            while let Some(row) = cursor.next().await? {
++                std::hint::black_box(row);
++                total += 1;
++            }
++        } else {
++            let mut cursor = client.query(&sql).fetch::<Data>()?;
++            while let Some(row) = cursor.next().await? {
++                std::hint::black_box(row.no);
++                total += 1;
++            }
++        }
++        bench.report("clickhouse-rust-http", trial, rows, total, start);
++    }
++    Ok(())
++}
+diff --git a/ch-bench-rust/Cargo.lock b/ch-bench-rust/Cargo.lock
+index 9adfacf..16801c8 100644
+--- a/ch-bench-rust/Cargo.lock
++++ b/ch-bench-rust/Cargo.lock
+@@ -1,6 +1,6 @@
+ # This file is automatically @generated by Cargo.
+ # It is not intended for manual editing.
+-version = 3
++version = 4
+ 
+ [[package]]
+ name = "autocfg"
+@@ -348,9 +348,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "lz4"
+-version = "1.23.2"
++version = "1.24.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "aac20ed6991e01bf6a2e68cc73df2b389707403662a8ba89f68511fb340f724c"
++checksum = "7e9e2dd86df36ce760a60f6ff6ad526f7ba1f14ba0356f8254fb6905e6494df1"
+ dependencies = [
+  "libc",
+  "lz4-sys",
+diff --git a/ch-bench-rust/src/bin/ch-bench-rust-warm.rs b/ch-bench-rust/src/bin/ch-bench-rust-warm.rs
+new file mode 100644
+index 0000000..4076f63
+--- /dev/null
++++ b/ch-bench-rust/src/bin/ch-bench-rust-warm.rs
+@@ -0,0 +1,73 @@
++use clickhouse_rs::Pool;
++use futures::future;
++use futures_util::TryStreamExt;
++use std::{error::Error, time::Instant};
++
++#[path = "../../../rust_bench.rs"]
++mod bench;
++
++#[tokio::main]
++async fn main() -> Result<(), Box<dyn Error>> {
++    let pool = Pool::new(format!("tcp://{}:9000", bench::host()));
++    let mut client = pool.get_handle().await?;
++    let bench = bench::Bench::new();
++    if bench.case == "events-write" {
++        client.execute("SET async_insert=0").await?;
++    }
++    for (trial, rows) in bench.trials() {
++        if bench.case == "events-write" {
++            let (
++                site_id,
++                name,
++                hostname,
++                pathname,
++                user_id,
++                session_id,
++                ts,
++                referrer_source,
++                country_code,
++                browser,
++            ): (
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++                Vec<_>,
++            ) = bench::events(rows).collect();
++            let start = Instant::now();
++            let block = clickhouse_rs::Block::new()
++                .column("site_id", site_id)
++                .column("name", name)
++                .column("hostname", hostname)
++                .column("pathname", pathname)
++                .column("user_id", user_id)
++                .column("session_id", session_id)
++                .column("ts", ts)
++                .column("referrer_source", referrer_source)
++                .column("country_code", country_code)
++                .column("browser", browser);
++            let total = block.row_count() as u64;
++            client.insert(bench.table.as_str(), block).await?;
++            bench.report("clickhouse-rs", trial, rows, total, start);
++            continue;
++        }
++        let sql = bench.query(rows);
++        let mut total = 0;
++        let start = Instant::now();
++        client
++            .query(sql)
++            .stream_blocks()
++            .try_for_each(|block| {
++                total += block.row_count() as u64;
++                future::ready(Ok(()))
++            })
++            .await?;
++        bench.report("clickhouse-rs", trial, rows, total, start);
++    }
++    Ok(())
++}
+diff --git a/controls.py b/controls.py
+new file mode 100644
+index 0000000..66a6e25
+--- /dev/null
++++ b/controls.py
+@@ -0,0 +1,118 @@
++"""Independent CLI controls. Timings exclude launcher startup and input generation.
++
++curl reports time_total and discards raw RowBinary. clickhouse-client runs
++inside the server container, parses RowBinary stdin for writes, and reports
++--time for native queries with Null output for reads. Each trial starts a fresh
++process. These are not warm socket or application row materialization timings.
++"""
++import argparse
++import os
++import re
++import subprocess
++import tempfile
++from decimal import Decimal
++from urllib.parse import urlencode
++
++
++def table(name):
++    value = os.environ[name]
++    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
++        raise ValueError(f"Expected a simple table name in {name}")
++    return value
++
++
++def curl(sql):
++    host = os.getenv("CH_HOST", "127.0.0.1")
++    url = f"http://{host}:8123/?" + urlencode({"query": sql})
++    return ["curl", "-q", "-fsS", "--noproxy", "*", url]
++
++
++def check(actual, expected):
++    if actual != expected:
++        raise RuntimeError(f"Got {actual}, expected {expected}")
++
++
++def row_count(name):
++    return int(subprocess.check_output(curl(f"SELECT count() FROM {name} FORMAT TSV")))
++
++
++def event_size(source, rows):
++    # Three UInt64s, one UInt32 and six short Strings with one-byte lengths.
++    strings = "name hostname pathname referrer_source country_code browser".split()
++    lengths = " + ".join(f"length({field})" for field in strings)
++    query = f"SELECT count(), sum(34 + {lengths}) FROM {source} FORMAT TSV"
++    count, size = map(int, subprocess.check_output(curl(query)).split())
++    check(count, rows)
++    return size
++
++
++def run_curl(sql, data, size):
++    cmd = curl(sql if data else sql + " FORMAT RowBinary")
++    if data:
++        cmd += ["-H", "Content-Type: application/octet-stream", "-H", "Expect:",
++                "--data-binary", "@-"]
++    cmd += ["-o", os.devnull, "-w", "%{time_total} %{size_download} %{size_upload}"]
++    elapsed, downloaded, uploaded = subprocess.check_output(cmd, stdin=data, text=True).split()
++    check((int(downloaded), int(uploaded)), (0, size) if data else (size, 0))
++    return elapsed
++
++
++def run_cli(sql, data):
++    cmd = ["docker", "exec"]
++    if data:
++        cmd.append("-i")
++    cmd += [os.getenv("CH_CONTAINER", "ch-clickhouse-1"), "clickhouse-client", "--time"]
++    if not data:
++        cmd += ["--format", "Null"]
++    result = subprocess.run(cmd + ["--query", sql], stdin=data, text=True,
++                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
++    times = re.findall(r"(?m)^\s*(\d+(?:\.\d+)?)\s*$", result.stderr)
++    if result.returncode or len(times) != 1:
++        raise RuntimeError(result.stderr or "Missing clickhouse-client timing")
++    return times[0]
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("client", choices=["curl", "clickhouse-client"])
++    parser.add_argument("case", choices=["read", "events-write", "events-read"])
++    parser.add_argument("rows", type=int)
++    parser.add_argument("runs", type=int)
++    args = parser.parse_args()
++    if min(args.rows, args.runs) <= 0:
++        parser.error("ROWS and RUNS must be positive")
++
++    with tempfile.TemporaryFile() as scratch:
++        data = None
++        if args.case == "events-write":
++            target, source = table("CH_TABLE"), table("CH_SOURCE")
++            if source == target:
++                parser.error("CH_TABLE and CH_SOURCE must differ")
++            size = event_size(source, args.rows)
++            data = scratch
++            subprocess.run(curl(f"SELECT * FROM {source} FORMAT RowBinary"), stdout=data, check=True)
++            check(data.tell(), size)
++            initial = row_count(target)
++            sql = f"INSERT INTO {target} SETTINGS async_insert=0 FORMAT RowBinary"
++        elif args.case == "events-read":
++            source = table("CH_TABLE")
++            size = event_size(source, args.rows)
++            sql = f"SELECT * FROM {source}"
++
++        for trial in range(args.runs + 1):
++            if args.case == "read":
++                n = args.rows if trial else min(args.rows, 1_200_000)
++                sql = f"SELECT number FROM system.numbers_mt LIMIT {n}"
++                size = 8 * n
++            if data:
++                data.seek(0)
++            elapsed = run_curl(sql, data, size) if args.client == "curl" else run_cli(sql, data)
++            if data:
++                check(row_count(target), initial + (trial + 1) * args.rows)
++            if trial:
++                us = int(Decimal(elapsed) * 1_000_000)
++                print(f"{args.client},{args.case},{args.rows},{trial},{us}", flush=True)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/cross.py b/cross.py
+new file mode 100644
+index 0000000..b06e4d6
+--- /dev/null
++++ b/cross.py
+@@ -0,0 +1,149 @@
++"""Serial comparisons. Clients print their own timings in microseconds."""
++import argparse
++import csv
++import os
++import secrets
++import statistics
++import subprocess
++import sys
++import urllib.request
++from contextlib import contextmanager
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parent
++BIN = ROOT / "bin" / "ch-local"
++HOST = os.getenv("CH_HOST", "127.0.0.1")
++GO = ["ch-go", "chconn", "clickhouse-go", "uptrace", "mailru"]
++RUST = {"clickhouse-rs": "ch-bench-rust", "clickhouse-driver-rust": "ch-bench-rust-driver",
++        "clickhouse-rust-http": "ch-bench-rust-http"}
++BASE = ["ch", *GO, *RUST, "clickhouse-cpp", "clickhouse-driver", "java", "jdbc"]
++EXTRA = ["ch-next", "ch-zstd", "natch", "pillar", "req_ch", "logflare"]
++PROBES = ["ch-next-zstd", "ch-prepared", "ch-flat", "ch-query"]
++WRITE_ONLY = {"ch-next", "logflare", "ch-next-zstd", "ch-prepared", "ch-flat"}
++CONTROLS = ["curl", "clickhouse-client"]
++
++SCHEMA = """site_id UInt64, name String, hostname String, pathname String, user_id UInt64,
++session_id UInt64, ts UInt32, referrer_source String, country_code String, browser String"""
++SELECT = """SELECT 1+number%100, 'pageview', concat('site',toString(number%100),'.example'),
++concat('/articles/',toString(number%10000)), number*1000003+17, intDiv(number,3)*1000033+19,
++toUInt32(1704067200+number%86400), ['Google','Direct','GitHub','Bing'][1+number%4],
++['US','GB','DE'][1+number%3], ['Chrome','Safari','Firefox','Edge','Other'][1+number%5]
++FROM numbers({rows})"""
++
++
++def sql(query):
++    with urllib.request.urlopen(f"http://{HOST}:8123/?async_insert=0",
++                                data=query.encode(), timeout=120) as resp:
++        return resp.read().decode().strip()
++
++
++@contextmanager
++def scratch(engine, source=None):
++    name = "ch_cross_" + secrets.token_hex(8)
++    if source:
++        sql(f"CREATE VIEW {name} AS SELECT * FROM {source} WHERE site_id = 1")
++    else:
++        sql(f"CREATE TABLE {name} ({SCHEMA}) ENGINE={engine}")
++    print("scratch", name, file=sys.stderr, flush=True)
++    try:
++        yield name
++    finally:
++        sql(f"DROP TABLE {name} SYNC")
++        print("dropped", name, file=sys.stderr, flush=True)
++
++
++def check(table, expected_count, expected_hash=None):
++    count, digest = map(int, sql(f"SELECT count(),sum(cityHash64(*)) FROM {table}").split())
++    if count != expected_count or (expected_hash is not None and digest != expected_hash):
++        raise ValueError(f"{table} got {(count, digest)}, expected {(expected_count, expected_hash)}")
++    return digest
++
++
++def run(client, mode, rows, runs, table="", source="", filtered=False):
++    cwd = ROOT
++    env = dict(os.environ, CH_HOST=HOST, CH_CASE=mode, CH_TABLE=table, CH_SOURCE=source,
++               CH_SITE="1" if filtered else "")
++    if client == "ch":
++        cmd = [ROOT / "bin/ch-bench-elixir", mode]
++    elif client in GO:
++        cmd = [BIN / ("local-mailru" if client == "mailru" else "local-go"), client, mode]
++    elif client in RUST:
++        cmd = [BIN / RUST[client]]
++    elif client == "clickhouse-cpp":
++        cmd = [BIN / "cpp"]
++    elif client == "clickhouse-driver":
++        cmd = [os.getenv("CH_PYTHON", BIN / "venv/bin/python"), "ch-bench-python/warm.py"]
++    elif client in ("java", "jdbc"):
++        cmd = ["java", "-cp", f"{BIN}/ch-java:{BIN}/client.jar", "Warm", client]
++    elif client in CONTROLS:
++        cmd = [sys.executable, "controls.py", client, mode]
++    elif client in EXTRA + PROBES:
++        cwd = os.environ["CH_CLIENTS"]
++        env["MIX_ENV"] = "prod"
++        cmd = ["mix", "run", "--no-compile", ROOT / "ch-bench-elixir/others.exs", client]
++    else:
++        raise ValueError(client)
++    print(client, mode, file=sys.stderr, flush=True)
++    output = subprocess.check_output([*cmd, str(rows), str(runs)], text=True, env=env, cwd=cwd, timeout=900)
++    samples = list(csv.reader(output.splitlines()))
++    if len(samples) != runs:
++        raise ValueError(output)
++    for i, row in enumerate(samples, 1):
++        if len(row) != 5 or row[:4] != [client, mode, str(rows), str(i)] or int(row[4]) <= 0:
++            raise ValueError(row)
++    if filtered:
++        for row in samples:
++            row[1] = "site-read"
++    return samples
++
++
++def record(samples):
++    print("median ms", statistics.median(int(r[4]) for r in samples) / 1000, file=sys.stderr)
++    csv.writer(sys.stdout, lineterminator="\n").writerows(samples)
++    sys.stdout.flush()
++
++
++def pageviews(args, clients):
++    engine = "MergeTree ORDER BY (site_id, ts, user_id)" if args.merge_tree else "Memory"
++    with scratch(engine) as source:
++        sql(f"INSERT INTO {source} " + SELECT.format(rows=args.rows))
++        digest = check(source, args.rows)
++        print("reference", source, args.rows, digest, file=sys.stderr)
++        if args.mode == "site-read":
++            with scratch(engine, source) as view:
++                n = (args.rows + 99) // 100
++                check(view, n)
++                for client in clients:
++                    if client not in WRITE_ONLY:
++                        record(run(client, "events-read", n, args.runs, view, source, True))
++            return
++        for client in clients:
++            if args.mode != "events-read" and client != "ch-query":
++                with scratch(engine) as dest:
++                    samples = run(client, "events-write", args.rows, args.runs, dest, source)
++                    copies = args.runs + 1  # Include the full warmup.
++                    total = copies * args.rows
++                    result = check(dest, total, digest * copies % (1 << 64))
++                    print("verified", client, dest, total, result, file=sys.stderr)
++                    record(samples)
++            if args.mode != "events-write" and client not in WRITE_ONLY:
++                record(run(client, "events-read", args.rows, args.runs, source, source))
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("mode", choices=["site-read", "events", "events-read", "events-write", "read"])
++    parser.add_argument("rows", type=int)
++    parser.add_argument("runs", type=int)
++    parser.add_argument("clients", nargs="*", help="defaults to the library clients")
++    parser.add_argument("--merge-tree", action="store_true")
++    args = parser.parse_args()
++    if min(args.rows, args.runs) < 1:
++        parser.error("rows and runs must be positive")
++    if args.mode == "read":
++        for client in args.clients or BASE:
++            record(run(client, "read", args.rows, args.runs))
++        if not args.clients:
++            record(run("ch", "raw", args.rows, args.runs))
++    else:
++        pageviews(args, args.clients or BASE + EXTRA + PROBES)
+diff --git a/local-go/clients.go b/local-go/clients.go
+new file mode 100644
+index 0000000..8efdd14
+--- /dev/null
++++ b/local-go/clients.go
+@@ -0,0 +1,239 @@
++//go:build !mailru
++
++package main
++
++import (
++	"context"
++	"crypto/rand"
++	"fmt"
++	"io"
++	"net"
++	"time"
++
++	"github.com/ClickHouse/ch-go"
++	"github.com/ClickHouse/ch-go/proto"
++	"github.com/ClickHouse/clickhouse-go/v2"
++	uptrace "github.com/uptrace/go-clickhouse/ch"
++	"github.com/vahid-sohrabloo/chconn"
++	"github.com/vahid-sohrabloo/chconn/column"
++)
++
++func run(c config) error {
++	ctx := context.Background()
++	addr := net.JoinHostPort(c.host, "9000")
++	switch {
++	case c.mode == "read" || c.events():
++	case c.mode == "batch" && (c.client == "ch-go" || c.client == "clickhouse-go"):
++	case c.mode == "stream" && c.client == "ch-go":
++	default:
++		return fmt.Errorf("unsupported mode %q for %q", c.mode, c.client)
++	}
++	switch c.client {
++	case "ch-go":
++		return runCH(ctx, c, addr)
++	case "clickhouse-go":
++		return runOfficial(ctx, c, addr)
++	case "uptrace":
++		db := uptrace.Connect(uptrace.WithAddr(addr), uptrace.WithCompression(c.writes()), uptrace.WithTimeout(30*time.Second), uptrace.WithMaxRetries(0), uptrace.WithQuerySettings(map[string]any{"async_insert": 0}))
++		defer db.Close()
++		if c.mode == "events-write" {
++			data := makeEvents(c.rows)
++			return c.measure(func(n int) (int, error) {
++				_, err := db.NewInsert().Model(&data).ModelTableExpr(c.table).Exec(ctx)
++				return n, err
++			})
++		}
++		if c.mode == "events-read" {
++			return c.measure(func(int) (int, error) {
++				return scanEvents(db.QueryContext(ctx, c.selectEvents()))
++			})
++		}
++		return c.measure(func(n int) (int, error) {
++			return scan(db.QueryContext(ctx, selectSQL(n)))
++		})
++	case "chconn":
++		dsn := "clickhouse://default@" + addr + "/default?sslmode=disable"
++		if c.writes() {
++			dsn += "&compress=true"
++		}
++		db, err := chconn.Connect(ctx, dsn)
++		if err != nil {
++			return err
++		}
++		defer db.Close(ctx)
++		if c.events() {
++			return eventsChconn(ctx, c, db)
++		}
++		return c.measure(func(n int) (int, error) {
++			s, err := db.Select(ctx, selectSQL(n))
++			if err != nil {
++				return 0, err
++			}
++			defer s.Close()
++			col := column.NewUint64(false)
++			var data []uint64
++			count := 0
++			for s.Next() {
++				if err := s.NextColumn(col); err != nil {
++					return 0, err
++				}
++				data = data[:0]
++				col.ReadAllUnsafe(&data)
++				count += len(data)
++			}
++			return count, s.Err()
++		})
++	default:
++		return fmt.Errorf("unknown client %q (mailru needs a separate -tags mailru build)", c.client)
++	}
++}
++
++func runCH(ctx context.Context, c config, addr string) error {
++	opts := ch.Options{Address: addr}
++	if c.writes() {
++		opts.Compression = ch.CompressionLZ4
++		opts.Settings = []ch.Setting{ch.SettingInt("async_insert", 0)}
++	}
++	db, err := ch.Dial(ctx, opts)
++	if err != nil {
++		return err
++	}
++	defer db.Close()
++	if c.events() {
++		return eventsCH(ctx, c, db)
++	}
++	if c.mode == "read" {
++		return c.measure(func(n int) (int, error) {
++			count := 0
++			var col proto.ColUInt64
++			err := db.Do(ctx, ch.Query{
++				Body:   selectSQL(n),
++				Result: proto.Results{{Name: "number", Data: &col}},
++				OnResult: func(context.Context, proto.Block) error {
++					count += col.Rows()
++					return nil
++				},
++			})
++			return count, err
++		})
++	}
++	exec := func(sql string) error { return db.Do(ctx, ch.Query{Body: sql}) }
++	return c.write(exec, func(sql string, data []uint64, n int) (int, error) {
++		col := proto.ColUInt64(data)
++		written := len(col)
++		q := ch.Query{
++			Body:  sql,
++			Input: proto.Input{{Name: "id", Data: &col}},
++		}
++		if c.mode == "stream" {
++			// The prefilled column goes first. OnInput follows every sent block.
++			q.OnInput = func(context.Context) error {
++				n -= len(col)
++				if n == 0 {
++					return io.EOF
++				}
++				if n < len(col) {
++					col = col[:n]
++				}
++				written += len(col)
++				return nil
++			}
++		}
++		err := db.Do(ctx, q)
++		return written, err
++	})
++}
++
++func runOfficial(ctx context.Context, c config, addr string) error {
++	opts := clickhouse.Options{Addr: []string{addr}, Auth: clickhouse.Auth{Database: "default", Username: "default"}}
++	if c.writes() {
++		opts.Compression = &clickhouse.Compression{Method: clickhouse.CompressionLZ4}
++		opts.Settings = clickhouse.Settings{"async_insert": 0}
++	}
++	db, err := clickhouse.Open(&opts)
++	if err != nil {
++		return err
++	}
++	defer db.Close()
++	if c.mode == "events-read" {
++		return c.measure(func(int) (int, error) {
++			return scanEvents(db.Query(ctx, c.selectEvents()))
++		})
++	}
++	if c.mode == "events-write" {
++		input := makeColumns(c.rows)
++		return c.measure(func(n int) (int, error) {
++			batch, err := db.PrepareBatch(ctx, c.insertEvents())
++			if err != nil {
++				return 0, err
++			}
++			for i, col := range input {
++				if err := batch.Column(i).Append(col); err != nil {
++					batch.Abort()
++					return 0, err
++				}
++			}
++			return n, batch.Send()
++		})
++	}
++	if c.mode == "read" {
++		return c.measure(func(n int) (int, error) {
++			return scan(db.Query(ctx, selectSQL(n)))
++		})
++	}
++	// v2.1.0 exposes Batch.Send but has no Batch.Flush for multi-block streaming.
++	exec := func(sql string) error { return db.Exec(ctx, sql) }
++	return c.write(exec, func(sql string, data []uint64, _ int) (int, error) {
++		batch, err := db.PrepareBatch(ctx, sql)
++		if err != nil {
++			return 0, err
++		}
++		if err := batch.Column(0).Append(data); err != nil {
++			batch.Abort()
++			return 0, err
++		}
++		err = batch.Send()
++		return len(data), err
++	})
++}
++
++func (c config) write(exec func(string) error, send func(string, []uint64, int) (int, error)) (err error) {
++	var id [8]byte
++	if _, err := rand.Read(id[:]); err != nil {
++		return err
++	}
++	table := fmt.Sprintf("ch_cross_%x", id)
++	if err := exec("CREATE TABLE " + table + " (id UInt64) ENGINE = Null"); err != nil {
++		return err
++	}
++	defer func() {
++		if dropErr := exec("DROP TABLE " + table + " SYNC"); dropErr != nil {
++			err = fmt.Errorf("failed to drop %s: %w (run error: %v)", table, dropErr, err)
++		}
++	}()
++	sql := "INSERT INTO " + table + " VALUES"
++	data := make([]uint64, blockSize)
++	for i := range data {
++		data[i] = 1
++	}
++	return c.measure(func(n int) (int, error) {
++		count := 0
++		for n > 0 {
++			block := data
++			if n < len(block) {
++				block = block[:n]
++			}
++			size := len(block)
++			if c.mode == "stream" {
++				size = n
++			}
++			got, err := send(sql, block, size)
++			if err != nil {
++				return 0, err
++			}
++			count += got
++			n -= size
++		}
++		return count, nil
++	})
++}
+diff --git a/local-go/events.go b/local-go/events.go
+new file mode 100644
+index 0000000..a4ec1de
+--- /dev/null
++++ b/local-go/events.go
+@@ -0,0 +1,85 @@
++package main
++
++import (
++	"fmt"
++	"os"
++	"strconv"
++)
++
++func (c config) events() bool { return c.mode == "events-read" || c.mode == "events-write" }
++func (c config) writes() bool {
++	return c.mode == "stream" || c.mode == "batch" || c.mode == "events-write"
++}
++func (c config) selectEvents() string { return "SELECT * FROM " + c.table }
++func (c config) insertEvents() string {
++	return "INSERT INTO " + c.table + " SETTINGS async_insert=0 VALUES"
++}
++
++type event struct {
++	SiteID         uint64 `ch:"site_id"`
++	Name           string `ch:"name"`
++	Hostname       string `ch:"hostname"`
++	Pathname       string `ch:"pathname"`
++	UserID         uint64 `ch:"user_id"`
++	SessionID      uint64 `ch:"session_id"`
++	TS             uint32 `ch:"ts"`
++	ReferrerSource string `ch:"referrer_source"`
++	CountryCode    string `ch:"country_code"`
++	Browser        string `ch:"browser"`
++}
++
++func eventAt(i int) event {
++	return event{
++		SiteID:         uint64(1 + i%100),
++		Name:           "pageview",
++		Hostname:       "site" + strconv.Itoa(i%100) + ".example",
++		Pathname:       "/articles/" + strconv.Itoa(i%10000),
++		UserID:         1_000_003*uint64(i) + 17,
++		SessionID:      1_000_033*uint64(i/3) + 19,
++		TS:             uint32(1_704_067_200 + i%86400),
++		ReferrerSource: [...]string{"Google", "Direct", "GitHub", "Bing"}[i%4],
++		CountryCode:    [...]string{"US", "GB", "DE"}[i%3],
++		Browser:        [...]string{"Chrome", "Safari", "Firefox", "Edge", "Other"}[i%5],
++	}
++}
++
++func makeEvents(n int) []event {
++	data := make([]event, n)
++	for i := range data {
++		data[i] = eventAt(i)
++	}
++	return data
++}
++
++func scanEvents(r rows, err error) (int, error) {
++	if err != nil {
++		return 0, err
++	}
++	defer r.Close()
++	var count int
++	var sum uint64
++	var e event
++	for r.Next() {
++		if err := r.Scan(&e.SiteID, &e.Name, &e.Hostname, &e.Pathname, &e.UserID, &e.SessionID, &e.TS, &e.ReferrerSource, &e.CountryCode, &e.Browser); err != nil {
++			return 0, err
++		}
++		count++
++		sum += e.UserID
++	}
++	return checkEvents(count, sum, r.Err())
++}
++
++func checkEvents(n int, sum uint64, err error) (int, error) {
++	if err != nil {
++		return 0, err
++	}
++	step := uint64(1)
++	if os.Getenv("CH_SITE") == "1" {
++		step = 100
++	}
++	want := uint64(n)*17 + uint64(n)*uint64(n-1)/2*step*1_000_003
++	if want != sum {
++		return 0, fmt.Errorf("user_id sum: want %d, got %d", want, sum)
++	}
++	return n, nil
++}
+diff --git a/local-go/events_native.go b/local-go/events_native.go
+new file mode 100644
+index 0000000..04395a1
+--- /dev/null
++++ b/local-go/events_native.go
+@@ -0,0 +1,130 @@
++//go:build !mailru
++
++package main
++
++import (
++	"context"
++
++	"github.com/ClickHouse/ch-go"
++	"github.com/ClickHouse/ch-go/proto"
++	"github.com/vahid-sohrabloo/chconn"
++	"github.com/vahid-sohrabloo/chconn/column"
++)
++
++func makeColumns(n int) []any {
++	site, user, session := make([]uint64, n), make([]uint64, n), make([]uint64, n)
++	name, host, path := make([]string, n), make([]string, n), make([]string, n)
++	ts := make([]uint32, n)
++	ref, country, browser := make([]string, n), make([]string, n), make([]string, n)
++	for i := range site {
++		e := eventAt(i)
++		site[i], name[i], host[i], path[i] = e.SiteID, e.Name, e.Hostname, e.Pathname
++		user[i], session[i], ts[i] = e.UserID, e.SessionID, e.TS
++		ref[i], country[i], browser[i] = e.ReferrerSource, e.CountryCode, e.Browser
++	}
++	return []any{site, name, host, path, user, session, ts, ref, country, browser}
++}
++
++func eventsCH(ctx context.Context, c config, db *ch.Client) error {
++	if c.mode == "events-read" {
++		return c.measure(func(int) (int, error) {
++			var user proto.ColUInt64
++			cols := proto.Results{
++				{Name: "site_id", Data: new(proto.ColUInt64)},
++				{Name: "name", Data: new(proto.ColStr)},
++				{Name: "hostname", Data: new(proto.ColStr)},
++				{Name: "pathname", Data: new(proto.ColStr)},
++				{Name: "user_id", Data: &user},
++				{Name: "session_id", Data: new(proto.ColUInt64)},
++				{Name: "ts", Data: new(proto.ColUInt32)},
++				{Name: "referrer_source", Data: new(proto.ColStr)},
++				{Name: "country_code", Data: new(proto.ColStr)},
++				{Name: "browser", Data: new(proto.ColStr)},
++			}
++			var count int
++			var sum uint64
++			err := db.Do(ctx, ch.Query{Body: c.selectEvents(), Result: cols, OnResult: func(context.Context, proto.Block) error {
++				count += user.Rows()
++				for _, u := range user {
++					sum += u
++				}
++				return nil
++			}})
++			return checkEvents(count, sum, err)
++		})
++	}
++	data := makeColumns(c.rows)
++	names := []string{"site_id", "name", "hostname", "pathname", "user_id", "session_id", "ts", "referrer_source", "country_code", "browser"}
++	return c.measure(func(n int) (int, error) {
++		input := make(proto.Input, len(data))
++		for i, col := range data {
++			input[i].Name = names[i]
++			switch v := col.(type) {
++			case []uint64:
++				input[i].Data = proto.ColUInt64(v)
++			case []uint32:
++				input[i].Data = proto.ColUInt32(v)
++			case []string:
++				var buf proto.ColStr
++				buf.AppendArr(v)
++				input[i].Data = buf
++			}
++		}
++		return n, db.Do(ctx, ch.Query{Body: c.insertEvents(), Input: input})
++	})
++}
++
++func eventsChconn(ctx context.Context, c config, db chconn.Conn) error {
++	var data []event
++	if c.writes() {
++		data = makeEvents(c.rows)
++	}
++	return c.measure(func(n int) (int, error) {
++		site, user, session := column.NewUint64(false), column.NewUint64(false), column.NewUint64(false)
++		name, host, path := column.NewString(false), column.NewString(false), column.NewString(false)
++		ts := column.NewUint32(false)
++		ref, country, browser := column.NewString(false), column.NewString(false), column.NewString(false)
++		cols := []column.Column{site, name, host, path, user, session, ts, ref, country, browser}
++		if c.mode == "events-read" {
++			s, err := db.Select(ctx, c.selectEvents())
++			if err != nil {
++				return 0, err
++			}
++			defer s.Close()
++			var count int
++			var sum uint64
++			for s.Next() {
++				for _, col := range cols {
++					if err := s.NextColumn(col); err != nil {
++						return 0, err
++					}
++				}
++				var ids []uint64
++				user.ReadAllUnsafe(&ids)
++				count += len(ids)
++				for _, u := range ids {
++					sum += u
++				}
++			}
++			return checkEvents(count, sum, s.Err())
++		}
++		for i := range data {
++			e := &data[i]
++			site.Append(e.SiteID)
++			name.AppendString(e.Name)
++			host.AppendString(e.Hostname)
++			path.AppendString(e.Pathname)
++			user.Append(e.UserID)
++			session.Append(e.SessionID)
++			ts.Append(e.TS)
++			ref.AppendString(e.ReferrerSource)
++			country.AppendString(e.CountryCode)
++			browser.AppendString(e.Browser)
++		}
++		stmt, err := db.Insert(ctx, c.insertEvents())
++		if err != nil {
++			return 0, err
++		}
++		return n, stmt.Commit(ctx, cols...)
++	})
++}
+diff --git a/local-go/mailru.go b/local-go/mailru.go
+new file mode 100644
+index 0000000..508ee87
+--- /dev/null
++++ b/local-go/mailru.go
+@@ -0,0 +1,53 @@
++//go:build mailru
++
++package main
++
++import (
++	"context"
++	"database/sql"
++	"fmt"
++	"net"
++
++	_ "github.com/mailru/go-clickhouse"
++)
++
++func run(c config) error {
++	if c.client != "mailru" || (c.mode != "read" && !c.events()) {
++		return fmt.Errorf("this build supports mailru read, events-read or events-write")
++	}
++	db, err := sql.Open("clickhouse", "http://"+net.JoinHostPort(c.host, "8123")+"/default")
++	if err != nil {
++		return err
++	}
++	defer db.Close()
++	if c.mode == "events-read" {
++		return c.measure(func(int) (int, error) {
++			return scanEvents(db.QueryContext(context.Background(), c.selectEvents()))
++		})
++	}
++	if c.mode == "events-write" {
++		data := makeEvents(c.rows)
++		return c.measure(func(n int) (int, error) {
++			tx, err := db.Begin()
++			if err != nil {
++				return 0, err
++			}
++			defer tx.Rollback()
++			stmt, err := tx.Prepare(c.insertEvents() + " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
++			if err != nil {
++				return 0, err
++			}
++			defer stmt.Close()
++			for i := range data {
++				e := &data[i]
++				if _, err := stmt.Exec(e.SiteID, e.Name, e.Hostname, e.Pathname, e.UserID, e.SessionID, e.TS, e.ReferrerSource, e.CountryCode, e.Browser); err != nil {
++					return 0, err
++				}
++			}
++			return n, tx.Commit()
++		})
++	}
++	return c.measure(func(n int) (int, error) {
++		return scan(db.QueryContext(context.Background(), selectSQL(n)))
++	})
++}
+diff --git a/local-go/main.go b/local-go/main.go
+new file mode 100644
+index 0000000..bfc8101
+--- /dev/null
++++ b/local-go/main.go
+@@ -0,0 +1,99 @@
++// Run with: local-go CLIENT read|stream|batch|events-read|events-write ROWS RUNS.
++// The mailru driver needs a separate build because it and clickhouse-go
++// both register the same database/sql driver name at process startup.
++package main
++
++import (
++	"fmt"
++	"os"
++	"regexp"
++	"strconv"
++	"time"
++)
++
++const blockSize = 60_000
++
++type config struct {
++	client, mode, host, table string
++	rows, runs                int
++}
++
++func main() {
++	if len(os.Args) != 5 {
++		fmt.Fprintln(os.Stderr, "usage: local-go CLIENT read|stream|batch|events-read|events-write ROWS RUNS")
++		os.Exit(2)
++	}
++	rows, err1 := strconv.Atoi(os.Args[3])
++	runs, err2 := strconv.Atoi(os.Args[4])
++	if err1 != nil || err2 != nil || rows <= 0 || runs <= 0 {
++		fmt.Fprintln(os.Stderr, "ROWS and RUNS must be positive integers")
++		os.Exit(2)
++	}
++	host := os.Getenv("CH_HOST")
++	if host == "" {
++		host = "127.0.0.1"
++	}
++	c := config{os.Args[1], os.Args[2], host, os.Getenv("CH_TABLE"), rows, runs}
++	if c.events() && !regexp.MustCompile("^[a-zA-Z_][a-zA-Z_0-9]*$").MatchString(c.table) {
++		fmt.Fprintln(os.Stderr, "set CH_TABLE to a table name in the default database")
++		os.Exit(2)
++	}
++	if err := run(c); err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(1)
++	}
++}
++
++// Keep the same client through warmup (trial 0) and the timed queries.
++func (c config) measure(query func(int) (int, error)) error {
++	warmup := 2 * blockSize
++	if c.mode == "read" {
++		warmup = 1_200_000
++	}
++	for i := 0; i <= c.runs; i++ {
++		n := c.rows
++		if i == 0 && !c.events() && n > warmup {
++			n = warmup
++		}
++		start := time.Now()
++		got, err := query(n)
++		elapsed := time.Since(start)
++		if err != nil {
++			return fmt.Errorf("trial %d: %w", i, err)
++		}
++		if got != n {
++			return fmt.Errorf("trial %d: expected %d rows, got %d", i, n, got)
++		}
++		if i > 0 {
++			fmt.Printf("%s,%s,%d,%d,%d\n", c.client, c.mode, n, i, elapsed.Microseconds())
++		}
++	}
++	return nil
++}
++
++func selectSQL(n int) string {
++	return "SELECT number FROM system.numbers_mt LIMIT " + strconv.Itoa(n)
++}
++
++type rows interface {
++	Next() bool
++	Scan(...any) error
++	Close() error
++	Err() error
++}
++
++func scan(r rows, err error) (int, error) {
++	if err != nil {
++		return 0, err
++	}
++	defer r.Close()
++	count := 0
++	for r.Next() {
++		var value uint64
++		if err := r.Scan(&value); err != nil {
++			return 0, err
++		}
++		count++
++	}
++	return count, r.Err()
++}
+diff --git a/local-insert/go.mod b/local-insert/go.mod
+new file mode 100644
+index 0000000..4339212
+--- /dev/null
++++ b/local-insert/go.mod
+@@ -0,0 +1,32 @@
++module ch-bench/local-insert
++
++go 1.27.1
++
++require github.com/ClickHouse/ch-go v0.76.1-0.20261224035312-b0103443cff0
++
++require (
++	github.com/cespare/xxhash/v2 v2.3.0 // indirect
++	github.com/dmarkham/enumer v1.7.2 // indirect
++	github.com/go-faster/city v1.0.1 // indirect
++	github.com/go-faster/errors v0.8.0 // indirect
++	github.com/go-logr/logr v1.4.4 // indirect
++	github.com/go-logr/stdr v1.2.2 // indirect
++	github.com/google/uuid v1.6.0 // indirect
++	github.com/hashicorp/go-version v1.9.0 // indirect
++	github.com/klauspost/compress v1.20.5 // indirect
++	github.com/pascaldekloe/name v1.0.1 // indirect
++	github.com/pierrec/lz4/v4 v4.1.34 // indirect
++	github.com/segmentio/asm v1.2.1 // indirect
++	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
++	go.opentelemetry.io/otel v1.47.0 // indirect
++	go.opentelemetry.io/otel/log v1.47.0 // indirect
++	go.opentelemetry.io/otel/metric v1.47.0 // indirect
++	go.opentelemetry.io/otel/trace v1.47.0 // indirect
++	go.uber.org/multierr v1.11.0 // indirect
++	go.uber.org/zap v1.28.0 // indirect
++	golang.org/x/crypto v0.59.0 // indirect
++	golang.org/x/mod v0.37.0 // indirect
++	golang.org/x/sync v0.25.0 // indirect
++	golang.org/x/sys v0.50.0 // indirect
++	golang.org/x/tools v0.47.0 // indirect
++)
+diff --git a/local-insert/go.sum b/local-insert/go.sum
+new file mode 100644
+index 0000000..0d6839d
+--- /dev/null
++++ b/local-insert/go.sum
+@@ -0,0 +1,63 @@
++github.com/ClickHouse/ch-go v0.76.1-0.20261224035312-b0103443cff0 h1:NQFgEaf8+3Fg2z7nRFkmvrGtGb8b2+77vXLcAZLmPVI=
++github.com/ClickHouse/ch-go v0.76.1-0.20261224035312-b0103443cff0/go.mod h1:Q0CTA032iuCuq74X/FjLswrAqPfTaECtfc7V2NHPNjk=
++github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
++github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
++github.com/dmarkham/enumer v1.7.2 h1:GXIaiToJZa7oGALr6+eeEldthfK6Xip8SazmUmeYK9c=
++github.com/dmarkham/enumer v1.7.2/go.mod h1:eMZE0SngYz1tyRVe09xKxf5R1RE9uJAFO4XckaCiTfM=
++github.com/go-faster/city v1.0.1 h1:4WAxSZ3V2Ws4QRDrscLEDcibJY8uf41H6AhXDrNDcGw=
++github.com/go-faster/city v1.0.1/go.mod h1:jKcUJId49qdW3L1qKHH/3wPeUstCVpVSXTM6vO3VcTw=
++github.com/go-faster/errors v0.8.0 h1:9T9eJrM+72dFk7n4DfhuaDDe6cyuFCSW2oNUkN77Yqc=
++github.com/go-faster/errors v0.8.0/go.mod h1:5ySTjWFiphBs07IKuiL69nxdfd5+fzh1u7FPGZP2quo=
++github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
++github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
++github.com/go-logr/logr v1.4.4/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
++github.com/go-logr/stdr v1.2.2 h1:hSWxHoqTgW2S2qGc0LTAI563KZ5YKYRhT3MFKZMbjag=
++github.com/go-logr/stdr v1.2.2/go.mod h1:mMo/vtBO5dYbehREoey6XUKy/eSumjCCveDpRre4VKE=
++github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
++github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
++github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
++github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
++github.com/hashicorp/go-version v1.9.0 h1:CeOIz6k+LoN3qX9Z0tyQrPtiB1DFYRPfCIBtaXPSCnA=
++github.com/hashicorp/go-version v1.9.0/go.mod h1:fltr4n8CU8Ke44wwGCBoEymUuxUHl09ZGVZPK5anwXA=
++github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
++github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
++github.com/pascaldekloe/name v1.0.1 h1:9lnXOHeqeHHnWLbKfH6X98+4+ETVqFqxN09UXSjcMb0=
++github.com/pascaldekloe/name v1.0.1/go.mod h1:Z//MfYJnH4jVpQ9wkclwu2I2MkHmXTlT9wR5UZScttM=
++github.com/pierrec/lz4/v4 v4.1.34 h1:5cPY8+z/ffHDpF6Pvv5FffjtZOJJQEiG75267Ol3QtU=
++github.com/pierrec/lz4/v4 v4.1.34/go.mod h1:R7aiqKav9M7+k1JW19D7y7rcavDvw9Te/YTdFJyNXBs=
++github.com/segmentio/asm v1.2.1 h1:DTNbBqs57ioxAD4PrArqftgypG4/qNpXoJx8TVXxPR0=
++github.com/segmentio/asm v1.2.1/go.mod h1:BqMnlJP91P8d+4ibuonYZw9mfnzI9HfxselHZr5aAcs=
++github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
++github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
++go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
++go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
++go.opentelemetry.io/otel v1.47.0 h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=
++go.opentelemetry.io/otel v1.47.0/go.mod h1:8wS9O2qfXrYrzp6hIF/HOYJJf/wIhFPhR2xLuP+iXQU=
++go.opentelemetry.io/otel/log v1.47.0 h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=
++go.opentelemetry.io/otel/log v1.47.0/go.mod h1:9byitSQ5pLC6PpqwGXjqdMKya6ZTswHRZh2vvXT33nw=
++go.opentelemetry.io/otel/metric v1.47.0 h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=
++go.opentelemetry.io/otel/metric v1.47.0/go.mod h1:ADGSXxRrXM6bjbvLo535EstVFlPpPYZm4LBKixjDHwU=
++go.opentelemetry.io/otel/sdk v1.47.0 h1:zWXEr4j2lFefG87TU6Yg8a7ngfohIKFZHKp0Hf5hC6I=
++go.opentelemetry.io/otel/sdk v1.47.0/go.mod h1:VUc24kiOeoGsxG8G9ULx3fWKvB7jMhnGE8Oi607lgR0=
++go.opentelemetry.io/otel/trace v1.47.0 h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=
++go.opentelemetry.io/otel/trace v1.47.0/go.mod h1:jNaSLa2PZEYFG6fRjJABAu+bw4FS08uDmPg28lTghu0=
++go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
++go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
++go.uber.org/multierr v1.11.0 h1:blXXJkSxSSfBVBlC76pxqeO+LN3aDfLQo+309xJstO0=
++go.uber.org/multierr v1.11.0/go.mod h1:20+QtiLqy0Nd6FdQB9TLXag12DsQkrbs3htMFfDN80Y=
++go.uber.org/zap v1.28.0 h1:IZzaP1Fv73/T/pBMLk4VutPl36uNC+OSUh3JLG3FIjo=
++go.uber.org/zap v1.28.0/go.mod h1:rDLpOi171uODNm/mxFcuYWxDsqWSAVkFdX4XojSKg/Q=
++go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
++go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
++golang.org/x/crypto v0.59.0 h1:xS2jhqYbzNrpvkWP2YTDf4TJwBy3ykR03i8vFDxEc7c=
++golang.org/x/crypto v0.59.0/go.mod h1:veDyUwATGs3c+vN3VfTbzViMGXeTBk3WyhBOkn+F/4U=
++golang.org/x/mod v0.37.0 h1:vF1DjpVEshcIqoEaauuHebaLk1O1forxjxBaVn884JQ=
++golang.org/x/mod v0.37.0/go.mod h1:m8S8VeM9r4dzDwjrKO0a1sZP3YjeMamRRlD+fmR2Q/0=
++golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
++golang.org/x/sync v0.25.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
++golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
++golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
++golang.org/x/term v0.48.0 h1:G6UU1eiSB8nl3DzeUGt7Mg+2SctI8tPS6Z5/mBt6cOk=
++golang.org/x/term v0.48.0/go.mod h1:BRDLHCZr2SUjIeBHHpRyQeC9xzSAVbzY2rvKgafnHf4=
++golang.org/x/tools v0.47.0 h1:7Kn5x/d1svx/PzryTsqeoZN4TZwqeH5pGWjefhLi/1Q=
++golang.org/x/tools v0.47.0/go.mod h1:dFHnyTvFWY212G+h7ZY4Vsp/K3U4/7W9TyVaAul8uCA=
+diff --git a/local-insert/main.go b/local-insert/main.go
+new file mode 100644
+index 0000000..b6606d9
+--- /dev/null
++++ b/local-insert/main.go
+@@ -0,0 +1,80 @@
++// Warm, single-caller adaptation of ClickHouse/ch-go insert_bench_test.go.
++package main
++
++import (
++	"context"
++	"crypto/rand"
++	"fmt"
++	"os"
++	"strconv"
++	"strings"
++	"time"
++
++	"github.com/ClickHouse/ch-go"
++	"github.com/ClickHouse/ch-go/proto"
++)
++
++func main() {
++	ctx := context.Background()
++	host := os.Getenv("CH_HOST")
++	if host == "" {
++		host = "127.0.0.1"
++	}
++	if len(os.Args) != 4 {
++		panic("usage: ch-go-insert int64|small|big ROWS RUNS")
++	}
++	mode := os.Args[1]
++	n, err := strconv.Atoi(os.Args[2])
++	check(err)
++	runs, err := strconv.Atoi(os.Args[3])
++	check(err)
++	if n <= 0 || runs <= 0 {
++		panic("ROWS and RUNS must be positive")
++	}
++	c, err := ch.Dial(ctx, ch.Options{Address: host + ":9000", Compression: ch.CompressionDisabled, Settings: []ch.Setting{ch.SettingInt("async_insert", 0)}})
++	check(err)
++	defer c.Close()
++	var col proto.ColInput
++	switch mode {
++	case "int64":
++		data := make(proto.ColInt64, n)
++		for i := range data {
++			data[i] = int64(i)
++		}
++		col = &data
++	case "small", "big":
++		var data proto.ColStr
++		fixed := strings.Repeat("abcd", 1024)
++		for i := 0; i < n; i++ {
++			value := fixed
++			if mode == "small" {
++				value = fmt.Sprintf("%016x", i)
++			}
++			data.Append(value)
++		}
++		col = &data
++	default:
++		panic(mode)
++	}
++	var id [8]byte
++	_, err = rand.Read(id[:])
++	check(err)
++	table := fmt.Sprintf("ch_cross_%x", id)
++	exec := func(sql string) { check(c.Do(ctx, ch.Query{Body: sql})) }
++	exec(fmt.Sprintf("CREATE TABLE %s (row %s) ENGINE=Null", table, col.Type()))
++	defer exec("DROP TABLE " + table + " SYNC")
++	for i := 0; i <= runs; i++ {
++		start := time.Now()
++		check(c.Do(ctx, ch.Query{Body: "INSERT INTO " + table + " VALUES", Input: proto.Input{{Name: "row", Data: col}}}))
++		elapsed := time.Since(start)
++		if i > 0 {
++			fmt.Printf("ch-go-latest,%s,%d,%d,%d\n", mode, n, i, elapsed.Microseconds())
++		}
++	}
++}
++
++func check(err error) {
++	if err != nil {
++		panic(err)
++	}
++}
+diff --git a/rust_bench.rs b/rust_bench.rs
+new file mode 100644
+index 0000000..d0bd3af
+--- /dev/null
++++ b/rust_bench.rs
+@@ -0,0 +1,97 @@
++use std::{env, time::Instant};
++
++pub fn host() -> String {
++    env::var("CH_HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
++}
++
++pub struct Bench {
++    pub case: String,
++    pub table: String,
++    rows: u64,
++    runs: usize,
++}
++
++impl Bench {
++    pub fn new() -> Self {
++        let mut args = env::args().skip(1);
++        let rows: u64 = args.next().expect("expected ROWS").parse().unwrap();
++        let runs: usize = args.next().expect("expected RUNS").parse().unwrap();
++        assert!(rows > 0 && runs > 0 && args.next().is_none());
++        let case = env::var("CH_CASE").unwrap_or_else(|_| "read".to_string());
++        let table = match case.as_str() {
++            "read" => String::new(),
++            "events-read" | "events-write" => {
++                let name = env::var("CH_TABLE").expect("set CH_TABLE for pageviews");
++                assert!(
++                    !name.is_empty()
++                        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
++                );
++                name
++            }
++            _ => panic!("unknown CH_CASE"),
++        };
++        Bench {
++            case,
++            table,
++            rows,
++            runs,
++        }
++    }
++
++    pub fn trials(&self) -> impl Iterator<Item = (usize, u64)> + '_ {
++        (0..=self.runs).map(move |trial| {
++            let rows = if trial == 0 && self.case == "read" {
++                self.rows.min(1_200_000)
++            } else {
++                self.rows
++            };
++            (trial, rows)
++        })
++    }
++
++    pub fn query(&self, rows: u64) -> String {
++        if self.case == "events-read" {
++            format!("SELECT * FROM {}", self.table)
++        } else {
++            format!("SELECT number FROM system.numbers_mt LIMIT {}", rows)
++        }
++    }
++
++    pub fn report(&self, client: &str, trial: usize, rows: u64, total: u64, start: Instant) {
++        let us = start.elapsed().as_micros();
++        assert_eq!(total, rows, "wrong row count in {} trial {}", client, trial);
++        if trial != 0 {
++            println!("{},{},{},{},{}", client, self.case, rows, trial, us);
++        }
++    }
++}
++
++type Event = (
++    u64,
++    String,
++    String,
++    String,
++    u64,
++    u64,
++    u32,
++    String,
++    String,
++    String,
++);
++
++pub fn events(rows: u64) -> impl Iterator<Item = Event> {
++    (0..rows).map(|i| {
++        (
++            1 + i % 100,
++            "pageview".to_string(),
++            format!("site{}.example", i % 100),
++            format!("/articles/{}", i % 10_000),
++            1_000_003 * i + 17,
++            1_000_033 * (i / 3) + 19,
++            1_704_067_200 + (i % 86_400) as u32,
++            ["Google", "Direct", "GitHub", "Bing"][i as usize % 4].to_string(),
++            ["US", "GB", "DE"][i as usize % 3].to_string(),
++            ["Chrome", "Safari", "Firefox", "Edge", "Other"][i as usize % 5].to_string(),
++        )
++    })
++}

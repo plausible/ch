@@ -2,6 +2,8 @@
 
 [Expanded results](expanded.md) compare Ch, Ch next, Zstandard, Logflare, ReqCH with Explorer, Natch and Pillar. The [original comparison](results.md) backs the three-client numbers in the [Natch discussion](https://github.com/Intellection/natch/commit/ba632034ef280e0db1ef75daf20f77b622ad4572#commitcomment-217938731). No changes to the driver are required.
 
+For the cross-language pageview, ch-go and ch-bench workloads, see the [separate setup](../ch-bench/README.md) and [results](../ch-bench/results.md).
+
 ## Reproduce a run
 
 Use a fresh checkout of this branch. Record the commit, OS, CPU, memory, Elixir and Erlang versions, and ClickHouse version. The project needs Bash, Python 3, an authenticated GitHub CLI, Elixir with Hex and Rebar, OTP 28 or later for `:zstd`, CMake, OpenSSL headers and a C++17 compiler. Use a platform supported by Explorer's prebuilt library. Allow several minutes. The largest cases hold a million decoded rows in memory.

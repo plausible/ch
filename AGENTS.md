@@ -1,7 +1,10 @@
 ## Rerun the client benchmarks
 
-For this branch, follow [bench/clients/README.md](bench/clients/README.md).
-Run the smoke check first, then the full suite unless the request specifies the original comparison.
+For ch-bench, cross-language or pageview requests, follow [bench/ch-bench/README.md](bench/ch-bench/README.md).
+Apply the patches to the pinned ClickHouse/ch-bench revision in a fresh directory. Run smoke, then full or the requested subset.
+For the Elixir comparison, follow [bench/clients/README.md](bench/clients/README.md).
+Run its smoke check first, then its full suite unless the request specifies the original comparison.
+For a request to rerun all benchmarks, run both suites serially.
 Keep new output separate from the recorded samples. Report the revision, host and server versions, trial counts, medians, checks and any differences from the recorded setup.
 
 ## Agent skills

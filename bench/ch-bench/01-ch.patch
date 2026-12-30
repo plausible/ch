@@ -1,0 +1,268 @@
+diff --git a/.gitignore b/.gitignore
+index 9452a99..c39d79f 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -21,3 +21,7 @@
+ .vscode
+ 
+ bin/ch-*
++
++/ch-bench-elixir/_build/
++/ch-bench-elixir/deps/
++/ch-bench-elixir/erl_crash.dump
+diff --git a/Makefile b/Makefile
+index 514dc3a..75ffaea 100644
+--- a/Makefile
++++ b/Makefile
+@@ -59,3 +59,7 @@ run-slow:
+ 	  ./bin/ch-bench-chconn -n vahid-sohrabloo/chconn \
+ 	  'clickhouse-client -q "SELECT number FROM system.numbers_mt LIMIT 500000000" --format Null --time' -n clickhouse-client \
+ 	  --export-markdown RESULTS.slow.md
++
++.PHONY: ch-bench-elixir
++ch-bench-elixir:
++	cd ch-bench-elixir && MIX_ENV=prod mix deps.get --check-locked && MIX_ENV=prod mix escript.build
+diff --git a/README.md b/README.md
+index 79cd64c..1dfa26f 100644
+--- a/README.md
++++ b/README.md
+@@ -59,6 +59,29 @@ See [RESULTS.md](./RESULTS.md) and [RESULTS.slow.md](./RESULTS.slow.md).
+ Keeping `ClickHouse/ch-go`, `clickhouse-client` and `vahid-sohrabloo/chconn` to `~1x`, they are mostly equal.
+ </sub>
+ 
++## Elixir with Ch
++
++Run one BEAM process with an untimed warmup, then time queries on its open connection.
++Use a local default ClickHouse server on HTTP port 8123. Set `CH_HOST` to override
++`127.0.0.1`. Build with Elixir, Hex and Rebar. Zstandard needs Erlang/OTP 28 or later.
++
++```sh
++make ch-bench-elixir
++bin/ch-bench-elixir read 500000000 3
++bin/ch-bench-elixir raw 500000000 3
++bin/ch-bench-elixir stream 300000000 3
++bin/ch-bench-elixir batch 300000000 3
++```
++
++Output is CSV with client, operation, rows, trial and elapsed microseconds.
++Compare these times with other in-process timers. Hyperfine also measures VM startup.
++`read` decodes RowBinary into lists in chunks and checks the row count.
++`raw` counts bytes only. The insert cases create and drop random Null tables.
++They repeat a 60,000-row block of UInt64 ones in one request (`stream`) or one
++request per block (`batch`). Append `-zstd` to either write mode for compression.
++Use `int64`, `small` or `big` for single inserts of consecutive integers,
++16-byte hex strings or repeated 4096-byte strings.
++
+ ## Notes
+ 
+ ### C++
+diff --git a/ch-bench-elixir/lib/bench.ex b/ch-bench-elixir/lib/bench.ex
+new file mode 100644
+index 0000000..72d69b1
+--- /dev/null
++++ b/ch-bench-elixir/lib/bench.ex
+@@ -0,0 +1,165 @@
++defmodule Bench do
++  @block 60_000
++  @opts [timeout: :infinity]
++  @write_modes ~w(stream batch stream-zstd batch-zstd int64 small big)
++  @page_types [:u64, :string, :string, :string, :u64, :u64, :u32, :string, :string, :string]
++
++  def main([]), do: main(["read", "500000000", "1"])
++
++  def main([mode, size, repeats]) do
++    rows = String.to_integer(size)
++    runs = String.to_integer(repeats)
++    true = rows > 0 and runs > 0
++    host = System.get_env("CH_HOST", "127.0.0.1")
++    {:ok, pool} = Ch.start_link(hostname: host, port: 8123, database: "default", pool_size: 1)
++
++    Ch.run(
++      pool,
++      fn conn ->
++        [[1]] = Ch.query!(conn, "SELECT 1").rows
++        run(conn, mode, rows, runs)
++      end,
++      @opts
++    )
++  end
++
++  defp run(conn, mode, rows, runs) when mode in ["read", "raw"] do
++    read(conn, mode, min(1_200_000, rows))
++    time(mode, rows, runs, fn -> read(conn, mode, rows) end)
++  end
++
++  defp run(conn, mode, rows, runs) when mode in ["events-read", "events-write"] do
++    table = System.fetch_env!("CH_TABLE")
++    true = Regex.match?(~r/\Ach_cross_[a-z0-9_]+\z/, table)
++
++    fun =
++      if mode == "events-write" do
++        data = for i <- 0..(rows - 1), do: pageview(i)
++        fn -> insert(conn, table, data, @page_types) end
++      else
++        fn -> count(conn, "SELECT * FROM #{table}") end
++      end
++
++    ^rows = fun.()
++    time(mode, rows, runs, fun)
++  end
++
++  defp run(conn, mode, rows, runs) when mode in @write_modes do
++    table = "ch_cross_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
++
++    schema =
++      case mode do
++        "int64" -> "row Int64"
++        s when s in ["small", "big"] -> "row String"
++        _ -> "id UInt64"
++      end
++
++    Ch.query!(conn, "CREATE TABLE #{table} (#{schema}) ENGINE=Null")
++
++    try do
++      if mode in ~w(int64 small big) do
++        {data, types} = input(mode, rows)
++        fun = fn -> insert(conn, table, data, types) end
++        ^rows = fun.()
++        time(mode, rows, runs, fun)
++      else
++        true = rem(rows, @block) == 0
++        warm = min(rows, 2 * @block)
++        ^warm = blocks(conn, table, mode, warm)
++        time(mode, rows, runs, fn -> blocks(conn, table, mode, rows) end)
++      end
++    after
++      Ch.query!(conn, "DROP TABLE #{table} SYNC")
++    end
++  end
++
++  defp time(mode, rows, runs, fun) do
++    for i <- 1..runs do
++      {us, ^rows} = :timer.tc(fun)
++      IO.puts("ch,#{mode},#{rows},#{i},#{us}")
++    end
++  end
++
++  defp read(conn, "read", rows) do
++    ^rows = count(conn, "SELECT number FROM system.numbers_mt LIMIT #{rows}")
++  end
++
++  # Transfer-only control. No row decoding.
++  defp read(conn, "raw", rows) do
++    sql = "SELECT number FROM system.numbers_mt LIMIT #{rows}"
++
++    bytes =
++      Ch.stream(conn, sql, [], format: "RowBinary", decode: false, timeout: :infinity)
++      |> Enum.reduce(0, fn result, n -> n + IO.iodata_length(result.data) end)
++
++    true = bytes == rows * 8
++    rows
++  end
++
++  defp count(conn, sql) do
++    Ch.stream(conn, sql, [], @opts)
++    |> Enum.reduce(0, fn %Ch.Result{num_rows: n, rows: rows}, total when is_list(rows) ->
++      total + n
++    end)
++  end
++
++  defp insert(conn, table, data, types) do
++    sql = "INSERT INTO #{table} SETTINGS async_insert=0 FORMAT RowBinary"
++    Ch.query!(conn, sql, data, [types: types] ++ @opts).num_rows
++  end
++
++  defp blocks(conn, table, mode, rows) do
++    # As in ch-write-bench-faster, prepare one block and reuse it.
++    block =
++      List.duplicate([1], @block) |> Ch.RowBinary.encode_rows([:u64]) |> IO.iodata_to_binary()
++
++    sql = "INSERT INTO #{table} SETTINGS async_insert=0 FORMAT RowBinary\n"
++    compressed = String.ends_with?(mode, "-zstd")
++
++    opts =
++      if compressed,
++        do: [command: :insert, headers: [{"content-encoding", "zstd"}]] ++ @opts,
++        else: @opts
++
++    encode = fn data -> if compressed, do: :zstd.compress(data), else: data end
++
++    if String.starts_with?(mode, "stream") do
++      dest = Ch.stream(conn, encode.(sql), [], opts)
++      result = Enum.into(1..div(rows, @block), dest, fn _ -> encode.(block) end)
++      result.num_rows
++    else
++      Enum.reduce(1..div(rows, @block), 0, fn _, n ->
++        n + Ch.query!(conn, encode.([sql, block]), [], opts).num_rows
++      end)
++    end
++  end
++
++  defp input("int64", n), do: {for(i <- 0..(n - 1), do: [i]), [:i64]}
++
++  defp input("small", n) do
++    rows =
++      for i <- 0..(n - 1),
++          do: [
++            i |> Integer.to_string(16) |> String.downcase(:ascii) |> String.pad_leading(16, "0")
++          ]
++
++    {rows, [:string]}
++  end
++
++  defp input("big", n), do: {List.duplicate([:binary.copy("abcd", 1024)], n), [:string]}
++
++  defp pageview(i) do
++    [
++      1 + rem(i, 100),
++      "pageview",
++      "site#{rem(i, 100)}.example",
++      "/articles/#{rem(i, 10000)}",
++      1_000_003 * i + 17,
++      1_000_033 * div(i, 3) + 19,
++      1_704_067_200 + rem(i, 86400),
++      elem({"Google", "Direct", "GitHub", "Bing"}, rem(i, 4)),
++      elem({"US", "GB", "DE"}, rem(i, 3)),
++      elem({"Chrome", "Safari", "Firefox", "Edge", "Other"}, rem(i, 5))
++    ]
++  end
++end
+diff --git a/ch-bench-elixir/mix.exs b/ch-bench-elixir/mix.exs
+new file mode 100644
+index 0000000..3b4df33
+--- /dev/null
++++ b/ch-bench-elixir/mix.exs
+@@ -0,0 +1,17 @@
++defmodule Bench.MixProject do
++  use Mix.Project
++
++  def project do
++    [
++      app: :ch_bench,
++      version: "0.1.0",
++      elixir: "~> 1.15",
++      escript: [main_module: Bench, path: "../bin/ch-bench-elixir"],
++      deps: [
++        {:ch,
++         git: "https://github.com/plausible/ch.git",
++         ref: "b252bbc213e72d28053286324a70640e044a8c47"}
++      ]
++    ]
++  end
++end
+diff --git a/ch-bench-elixir/mix.lock b/ch-bench-elixir/mix.lock
+new file mode 100644
+index 0000000..e9458fc
+--- /dev/null
++++ b/ch-bench-elixir/mix.lock
+@@ -0,0 +1,10 @@
++%{
++  "ch": {:git, "https://github.com/plausible/ch.git", "b252bbc213e72d28053286324a70640e044a8c47", [ref: "b252bbc213e72d28053286324a70640e044a8c47"]},
++  "db_connection": {:hex, :db_connection, "2.10.3", "9d641d9cb56ed7cd03d0f5520b64f023f8c9a2531944991c952aa38e8afd5405", [:mix], [{:telemetry, "~> 0.4 or ~> 1.0", [hex: :telemetry, repo: "hexpm", optional: false]}], "hexpm", "ff441940bfd9ef5cced632e0e36d4ac823abeb9cae2767203fb9b4ccd1bd83cb"},
++  "decimal": {:hex, :decimal, "3.2.1", "32ac83ab7c5e4d6f023886f95c68679d867d688fda3b3ce943f1c02b7397773a", [:mix], [], "hexpm", "d965b1477e3265351fa10f545c318b057254873bee9b86b26e9ed5c474483c75"},
++  "hpax": {:hex, :hpax, "1.1.1", "0bc15ce09488186761fc6c54d080f80e6b6c11238757c6c668f245581fa0c86e", [:mix], [], "hexpm", "0eef23a72942a8959cd77f61ba681cf1f0a5c55082414d501a89cda411a86c78"},
++  "jason": {:hex, :jason, "1.4.5", "2e3a008590b0b8d7388c20293e9dcc9cf3e5d642fd2a114e4cbbb52e595d940a", [:mix], [{:decimal, "~> 1.0 or ~> 2.0 or ~> 3.0", [hex: :decimal, repo: "hexpm", optional: true]}], "hexpm", "b0c823996102bcd0239b3c2444eb00409b72f6a140c1950bc8b457d836b30684"},
++  "mint": {:hex, :mint, "1.12.2", "f55e9566280078b9a8beae7fe20931bf47337ebc0e096e0054f3f9af0a0d2524", [:mix], [{:castore, "~> 0.1.0 or ~> 1.0", [hex: :castore, repo: "hexpm", optional: true]}, {:hpax, "~> 1.1", [hex: :hpax, repo: "hexpm", optional: false]}], "hexpm", "5f8503d1e094e7b0c357f095e81ca33241c1c69865f4d130bc231c126e4e5789"},
++  "nimble_options": {:hex, :nimble_options, "1.2.0", "73e5c5fecb08e59f390e0f59c2320b585d72470dbdd9230a469e06881b9dd4a8", [:mix], [], "hexpm", "3a784a75ef9e407619c8c9e98239b1acd29216deb737044a8c1063e2671ce6d9"},
++  "telemetry": {:hex, :telemetry, "1.4.3", "d0333fa869361e6833d6ff8e806ff4d8553fe1332fcce0af86c7381951a1dc2f", [:rebar3], [], "hexpm", "17a63581cf2e832a238287f5fe6811e8ca1f333249f1376ad653164a3c4770d4"},
++}
