@@ -4,6 +4,8 @@
 
 For the cross-language pageview, ch-go and ch-bench workloads, see the [separate setup](../ch-bench/README.md) and [results](../ch-bench/results.md).
 
+For the follow-up measurements, see [RowBinary allocation and process handoff](probes/README.md) and [streamed Zstandard on limited links](probes/zstd/README.md).
+
 ## Reproduce a run
 
 Use a fresh checkout of this branch. Record the commit, OS, CPU, memory, Elixir and Erlang versions, and ClickHouse version. The project needs Bash, Python 3, an authenticated GitHub CLI, Elixir with Hex and Rebar, OTP 28 or later for `:zstd`, CMake, OpenSSL headers and a C++17 compiler. Use a platform supported by Explorer's prebuilt library. Allow several minutes. The largest cases hold a million decoded rows in memory.

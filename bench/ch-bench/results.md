@@ -67,7 +67,7 @@ One warmup and 21 serial writes per client. Times in ms. Throughput divides 3.15
 | Ch next + Zstd | 91.8 | 101.2 | 156.5 | 109.1 | 1.37 |
 | Ch pre-encoded | 44.1 | 47.2 | 67.3 | 48.6 | 3.09 |
 
-The packed variant reached about four times Ch’s throughput here. Erlang’s native `:zstd` increased elapsed time for both encoders on this local link. A slower network could change the result.
+The packed variant reached about four times Ch’s throughput here. Erlang’s native `:zstd` increased elapsed time for both encoders on this local link. The [upload experiment](../clients/probes/zstd/README.md) measures the effect of streaming and limiting bandwidth.
 
 ## Synthetic inserts
 
