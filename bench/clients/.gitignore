@@ -1,0 +1,5 @@
+/_build/
+/deps/
+/natch/
+/run.*/
+/erl_crash.dump

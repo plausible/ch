@@ -1,0 +1,23 @@
+[["26.7.1.1315", "UTC", false]]
+scratch ch_bench_bb51841ba9ae2349
+counts: {1000000, 9918}
+sample,utc_maps,natch_utc,0,1470303
+sample,utc_maps,ch_utc,0,1871885
+sample,utc_maps,pillar,0,6188610
+checksums: [natch_utc: 67070004522459, ch_utc: 67070004522459, pillar: 67070004522459]
+sample,utc_maps,natch_utc,1,1317670
+sample,utc_maps,ch_utc,1,1825955
+sample,utc_maps,pillar,1,5799397
+sample,utc_maps,ch_utc,2,1754159
+sample,utc_maps,pillar,2,5242203
+sample,utc_maps,natch_utc,2,1346522
+sample,utc_maps,pillar,3,5696147
+sample,utc_maps,natch_utc,3,1255502
+sample,utc_maps,ch_utc,3,1772295
+sample,utc_maps,ch_utc,4,1893356
+sample,utc_maps,natch_utc,4,1497288
+sample,utc_maps,pillar,4,6047737
+sample,utc_maps,ch_utc,5,1897816
+sample,utc_maps,natch_utc,5,1211818
+sample,utc_maps,pillar,5,5599015
+dropped ch_bench_bb51841ba9ae2349

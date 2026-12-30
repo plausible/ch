@@ -1,0 +1,16 @@
+"scratch","wire","written_rows","batched","trials"
+"ch_bench_9a81da2002e50008","json",10000,1,16
+"ch_bench_9a81da2002e50008","native",10000,1,48
+"ch_bench_9a81da2002e50008","row",10000,1,48
+"ch_bench_ae5fe30a9c0b03a2","json",10000,0,16
+"ch_bench_ae5fe30a9c0b03a2","native",10000,0,48
+"ch_bench_ae5fe30a9c0b03a2","row",10000,0,48
+"ch_bench_7b5dffa93aea6523","json",100000,0,10
+"ch_bench_7b5dffa93aea6523","native",100000,0,30
+"ch_bench_7b5dffa93aea6523","row",100000,0,30
+"ch_bench_d846d64b43cca703","json",100000,0,10
+"ch_bench_d846d64b43cca703","native",100000,1,30
+"ch_bench_d846d64b43cca703","row",100000,1,30
+"ch_bench_a0a05d5d3fa119d2","json",1000000,0,6
+"ch_bench_a0a05d5d3fa119d2","native",1000000,0,18
+"ch_bench_a0a05d5d3fa119d2","row",1000000,0,18
