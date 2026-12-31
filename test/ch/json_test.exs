@@ -1,27 +1,31 @@
 defmodule Ch.JSONTest do
-  use ExUnit.Case, parameterize: [%{query_options: []}, %{query_options: [multipart: true]}]
+  use ExUnit.Case
 
   @moduletag :json
 
-  setup ctx do
-    {:ok, query_options: ctx[:query_options] || []}
-  end
-
   setup do
     on_exit(fn -> Ch.Test.query("DROP TABLE IF EXISTS json_test") end)
-    {:ok, conn: start_supervised!({Ch, database: Ch.Test.database()})}
+
+    {:ok,
+     conn:
+       start_supervised!(
+         {Ch,
+          database: Ch.Test.database(),
+          settings: [
+            input_format_binary_read_json_as_string: 1,
+            output_format_binary_write_json_as_string: 1
+          ]}
+       )}
   end
 
-  test "preserves the JSON type in insert headers", %{conn: conn, query_options: query_options} do
+  test "preserves the JSON type in insert headers", %{conn: conn} do
     Ch.query!(
       conn,
-      "CREATE TABLE json_test (j Array(JSON(`from` Tuple(x UInt8, y String), SKIP tmp))) ENGINE Memory",
-      [],
-      query_options
+      "CREATE TABLE json_test (j Array(JSON(`from` Tuple(x UInt8, y String), SKIP tmp))) ENGINE Memory"
     )
 
     assert %{rows: [["j", type | _]]} =
-             Ch.query!(conn, "DESCRIBE TABLE json_test", [], query_options)
+             Ch.query!(conn, "DESCRIBE TABLE json_test")
 
     {:parameterized, {Ch, parameter}} = ecto_type = Ecto.ParameterizedType.init(Ch, type: type)
     payload = [%{"from" => %{"x" => 42, "y" => "hello"}}]
@@ -29,30 +33,21 @@ defmodule Ch.JSONTest do
 
     sql = "INSERT INTO json_test FORMAT RowBinaryWithNamesAndTypes"
 
-    Ch.query!(
-      conn,
-      sql,
-      [[payload]],
-      Keyword.merge(query_options, names: ["j"], types: [parameter])
-    )
+    header = Ch.RowBinary.encode_names_and_types(["j"], [parameter])
+    rows = Ch.RowBinary.encode_rows([[payload]], [parameter])
+    Ch.query!(conn, [sql, ?\n, header, rows])
 
     types = Ch.RowBinary.encoding_types([parameter])
     header = Ch.RowBinary.encode_names_and_types(["j"], types)
     rows = Ch.RowBinary._encode_rows([[payload]], types)
+    Ch.query!(conn, [sql, ?\n, header, rows])
 
-    DBConnection.run(conn, fn conn ->
-      Enum.into([header, rows], Ch.stream(conn, [sql, ?\n], [], query_options))
-    end)
-
-    assert Ch.query!(conn, "SELECT j FROM json_test", [], query_options).rows == [
-             [payload],
-             [payload]
-           ]
+    assert Ch.query!(conn, "SELECT j FROM json_test").rows == [[payload], [payload]]
   end
 
-  test "simple json", %{conn: conn, query_options: query_options} do
+  test "simple json", %{conn: conn} do
     select = fn literal ->
-      [[value]] = Ch.query!(conn, "select '#{literal}'::json", [], query_options).rows
+      [[value]] = Ch.query!(conn, "select '#{literal}'::json").rows
       value
     end
 
@@ -93,12 +88,10 @@ defmodule Ch.JSONTest do
   end
 
   # https://clickhouse.com/docs/sql-reference/data-types/newjson#using-json-in-a-table-column-definition
-  test "basic", %{conn: conn, query_options: query_options} do
+  test "basic", %{conn: conn} do
     Ch.query!(
       conn,
-      "CREATE TABLE json_test (json JSON, id UInt8) ENGINE = Memory",
-      [],
-      query_options
+      "CREATE TABLE json_test (json JSON, id UInt8) ENGINE = Memory"
     )
 
     Ch.query!(
@@ -108,43 +101,37 @@ defmodule Ch.JSONTest do
       ('{"a" : {"b" : 42}, "c" : [1, 2, 3]}', 0),
       ('{"f" : "Hello, World!"}', 1),
       ('{"a" : {"b" : 43, "e" : 10}, "c" : [4, 5, 6]}', 2)
-      """,
-      [],
-      query_options
+      """
     )
 
     assert Ch.query!(
              conn,
-             "SELECT json FROM json_test ORDER BY id",
-             [],
-             query_options
+             "SELECT json FROM json_test ORDER BY id"
            ).rows == [
              [%{"a" => %{"b" => 42}, "c" => [1, 2, 3]}],
              [%{"f" => "Hello, World!"}],
              [%{"a" => %{"b" => 43, "e" => 10}, "c" => [4, 5, 6]}]
            ]
 
-    Ch.query!(
-      conn,
+    Ch.query!(conn, [
       "INSERT INTO json_test(json, id) FORMAT RowBinary",
-      [[%{"a" => %{"b" => 999}, "some other" => "json value", "from" => "rowbinary"}, 3]],
-      Keyword.merge(query_options, types: ["JSON", "UInt8"])
-    )
+      ?\n,
+      Ch.RowBinary.encode_rows(
+        [[%{"a" => %{"b" => 999}, "some other" => "json value", "from" => "rowbinary"}, 3]],
+        ["JSON", "UInt8"]
+      )
+    ])
 
     assert Ch.query!(
              conn,
-             "SELECT json FROM json_test where json.from = 'rowbinary'",
-             [],
-             query_options
+             "SELECT json FROM json_test where json.from = 'rowbinary'"
            ).rows == [
              [%{"from" => "rowbinary", "some other" => "json value", "a" => %{"b" => 999}}]
            ]
 
     assert Ch.query!(
              conn,
-             "select json.a.b, json.a.g, json.c, json.d from json_test order by id",
-             [],
-             query_options
+             "select json.a.b, json.a.g, json.c, json.d from json_test order by id"
            ).rows ==
              [
                [42, nil, [1, 2, 3], nil],
@@ -155,12 +142,10 @@ defmodule Ch.JSONTest do
   end
 
   # https://clickhouse.com/docs/sql-reference/data-types/newjson#using-json-in-a-table-column-definition
-  test "with skip (i.e. extra type options)", %{conn: conn, query_options: query_options} do
+  test "with skip (i.e. extra type options)", %{conn: conn} do
     Ch.query!(
       conn,
-      "CREATE TABLE json_test (json JSON(a.b UInt32, SKIP a.e)) ENGINE = Memory;",
-      [],
-      query_options
+      "CREATE TABLE json_test (json JSON(a.b UInt32, SKIP a.e)) ENGINE = Memory;"
     )
 
     Ch.query!(
@@ -170,16 +155,12 @@ defmodule Ch.JSONTest do
       ('{"a" : {"b" : 42}, "c" : [1, 2, 3]}'),
       ('{"f" : "Hello, World!"}'),
       ('{"a" : {"b" : 43, "e" : 10}, "c" : [4, 5, 6]}');
-      """,
-      [],
-      query_options
+      """
     )
 
     assert Ch.query!(
              conn,
-             "SELECT json FROM json_test",
-             [],
-             query_options
+             "SELECT json FROM json_test"
            ).rows == [
              [%{"a" => %{"b" => 42}, "c" => [1, 2, 3]}],
              [%{"a" => %{"b" => 0}, "f" => "Hello, World!"}],
@@ -188,12 +169,10 @@ defmodule Ch.JSONTest do
   end
 
   # https://clickhouse.com/docs/sql-reference/data-types/newjson#reading-json-paths-as-sub-columns
-  test "reading json paths as subcolumns", %{conn: conn, query_options: query_options} do
+  test "reading json paths as subcolumns", %{conn: conn} do
     Ch.query!(
       conn,
-      "CREATE TABLE json_test (json JSON(a.b UInt32, SKIP a.e)) ENGINE = Memory",
-      [],
-      query_options
+      "CREATE TABLE json_test (json JSON(a.b UInt32, SKIP a.e)) ENGINE = Memory"
     )
 
     Ch.query!(
@@ -203,16 +182,12 @@ defmodule Ch.JSONTest do
       ('{"a" : {"b" : 42, "g" : 42.42}, "c" : [1, 2, 3], "d" : "2020-01-01"}'),
       ('{"f" : "Hello, World!", "d" : "2020-01-02"}'),
       ('{"a" : {"b" : 43, "e" : 10, "g" : 43.43}, "c" : [4, 5, 6]}');
-      """,
-      [],
-      query_options
+      """
     )
 
     assert Ch.query!(
              conn,
-             "SELECT json FROM json_test",
-             [],
-             query_options
+             "SELECT json FROM json_test"
            ).rows == [
              [%{"a" => %{"b" => 42, "g" => 42.42}, "c" => [1, 2, 3], "d" => "2020-01-01"}],
              [%{"a" => %{"b" => 0}, "d" => "2020-01-02", "f" => "Hello, World!"}],
@@ -221,16 +196,14 @@ defmodule Ch.JSONTest do
 
     assert Ch.query!(
              conn,
-             "SELECT json.a.b, json.a.g, json.c, json.d FROM json_test",
-             [],
-             query_options
+             "SELECT json.a.b, json.a.g, json.c, json.d FROM json_test"
            ).rows == [
              [42, 42.42, [1, 2, 3], ~D[2020-01-01]],
              [0, nil, nil, ~D[2020-01-02]],
              [43, 43.43, [4, 5, 6], nil]
            ]
 
-    assert Ch.query!(conn, "SELECT json.non.existing.path FROM json_test", [], query_options).rows ==
+    assert Ch.query!(conn, "SELECT json.non.existing.path FROM json_test").rows ==
              [
                [nil],
                [nil],
@@ -239,9 +212,7 @@ defmodule Ch.JSONTest do
 
     assert Ch.query!(
              conn,
-             "SELECT toTypeName(json.a.b), toTypeName(json.a.g), toTypeName(json.c), toTypeName(json.d) FROM json_test;",
-             [],
-             query_options
+             "SELECT toTypeName(json.a.b), toTypeName(json.a.g), toTypeName(json.c), toTypeName(json.d) FROM json_test;"
            ).rows == [
              ["UInt32", "Dynamic", "Dynamic", "Dynamic"],
              ["UInt32", "Dynamic", "Dynamic", "Dynamic"],
@@ -257,9 +228,7 @@ defmodule Ch.JSONTest do
                json.d.:Date,
                dynamicType(json.d)
              FROM json_test
-             """,
-             [],
-             query_options
+             """
            ).rows == [
              [42.42, "Float64", ~D[2020-01-01], "Date"],
              [nil, "None", ~D[2020-01-02], "Date"],
@@ -271,9 +240,7 @@ defmodule Ch.JSONTest do
              """
              SELECT json.a.g::UInt64 AS uint
              FROM json_test;
-             """,
-             [],
-             query_options
+             """
            ).rows == [
              [42],
              [0],
@@ -281,13 +248,13 @@ defmodule Ch.JSONTest do
            ]
 
     assert_raise Ch.Error, ~r/Conversion between numeric types and UUID is not supported/, fn ->
-      Ch.query!(conn, "SELECT json.a.g::UUID AS float FROM json_test;", [], query_options)
+      Ch.query!(conn, "SELECT json.a.g::UUID AS float FROM json_test;")
     end
   end
 
   # https://clickhouse.com/docs/sql-reference/data-types/newjson#reading-json-sub-objects-as-sub-columns
-  test "reading json subobjects as subcolumns", %{conn: conn, query_options: query_options} do
-    Ch.query!(conn, "CREATE TABLE json_test (json JSON) ENGINE = Memory;", [], query_options)
+  test "reading json subobjects as subcolumns", %{conn: conn} do
+    Ch.query!(conn, "CREATE TABLE json_test (json JSON) ENGINE = Memory;")
 
     Ch.query!(
       conn,
@@ -296,12 +263,10 @@ defmodule Ch.JSONTest do
       ('{"a" : {"b" : {"c" : 42, "g" : 42.42}}, "c" : [1, 2, 3], "d" : {"e" : {"f" : {"g" : "Hello, World", "h" : [1, 2, 3]}}}}'),
       ('{"f" : "Hello, World!", "d" : {"e" : {"f" : {"h" : [4, 5, 6]}}}}'),
       ('{"a" : {"b" : {"c" : 43, "e" : 10, "g" : 43.43}}, "c" : [4, 5, 6]}');
-      """,
-      [],
-      query_options
+      """
     )
 
-    assert Ch.query!(conn, "SELECT json FROM json_test;", [], query_options).rows == [
+    assert Ch.query!(conn, "SELECT json FROM json_test;").rows == [
              [
                %{
                  "a" => %{"b" => %{"c" => 42, "g" => 42.42}},
@@ -318,7 +283,7 @@ defmodule Ch.JSONTest do
              ]
            ]
 
-    assert Ch.query!(conn, "SELECT json.^a.b, json.^d.e.f FROM json_test;", [], query_options).rows ==
+    assert Ch.query!(conn, "SELECT json.^a.b, json.^d.e.f FROM json_test;").rows ==
              [
                [%{"c" => 42, "g" => 42.42}, %{"g" => "Hello, World", "h" => [1, 2, 3]}],
                [%{}, %{"h" => [4, 5, 6]}],
@@ -328,8 +293,8 @@ defmodule Ch.JSONTest do
 
   # TODO
   # https://clickhouse.com/docs/sql-reference/data-types/newjson#handling-arrays-of-json-objects
-  test "handling arrays of json objects", %{conn: conn, query_options: query_options} do
-    Ch.query!(conn, "CREATE TABLE json_test (json JSON) ENGINE = Memory;", [], query_options)
+  test "handling arrays of json objects", %{conn: conn} do
+    Ch.query!(conn, "CREATE TABLE json_test (json JSON) ENGINE = Memory;")
 
     Ch.query!(
       conn,
@@ -338,12 +303,10 @@ defmodule Ch.JSONTest do
       ('{"a" : {"b" : [{"c" : 42, "d" : "Hello", "f" : [[{"g" : 42.42}]], "k" : {"j" : 1000}}, {"c" : 43}, {"e" : [1, 2, 3], "d" : "My", "f" : [[{"g" : 43.43, "h" : "2020-01-01"}]],  "k" : {"j" : 2000}}]}}'),
       ('{"a" : {"b" : [1, 2, 3]}}'),
       ('{"a" : {"b" : [{"c" : 44, "f" : [[{"h" : "2020-01-02"}]]}, {"e" : [4, 5, 6], "d" : "World", "f" : [[{"g" : 44.44}]],  "k" : {"j" : 3000}}]}}');
-      """,
-      [],
-      query_options
+      """
     )
 
-    assert Ch.query!(conn, "SELECT json FROM json_test;", [], query_options).rows == [
+    assert Ch.query!(conn, "SELECT json FROM json_test;").rows == [
              [
                %{
                  "a" => %{
@@ -385,15 +348,13 @@ defmodule Ch.JSONTest do
 
     # TODO
     assert_raise ArgumentError, "unsupported dynamic type JSON", fn ->
-      Ch.query!(conn, "SELECT json.a.b, dynamicType(json.a.b) FROM json_test;", [], query_options)
+      Ch.query!(conn, "SELECT json.a.b, dynamicType(json.a.b) FROM json_test;")
     end
 
     assert_raise ArgumentError, "unsupported dynamic type JSON", fn ->
       Ch.query!(
         conn,
-        "SELECT json.a.b.:`Array(JSON)`.c, json.a.b.:`Array(JSON)`.f, json.a.b.:`Array(JSON)`.d FROM json_test;",
-        [],
-        query_options
+        "SELECT json.a.b.:`Array(JSON)`.c, json.a.b.:`Array(JSON)`.f, json.a.b.:`Array(JSON)`.d FROM json_test;"
       )
     end
   end

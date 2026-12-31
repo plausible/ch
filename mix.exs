@@ -37,7 +37,7 @@ defmodule Ch.MixProject do
   defp deps do
     [
       {:mint, "~> 1.11"},
-      {:db_connection, "~> 2.10.1"},
+      {:nimble_pool, "~> 1.1"},
       {:nimble_options, "~> 1.2"},
       {:jason, "~> 1.0"},
       {:decimal, "~> 3.0"},

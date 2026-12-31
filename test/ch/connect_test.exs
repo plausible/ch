@@ -1,6 +1,5 @@
 defmodule Ch.ConnectTest do
   use ExUnit.Case
-  import ExUnit.CaptureLog
 
   test "configure can consume custom startup options" do
     database = Ch.Test.database()
@@ -15,21 +14,9 @@ defmodule Ch.ConnectTest do
     assert %{rows: [[^database]]} = Ch.query!(conn, "SELECT currentDatabase()")
   end
 
-  @tag :slow
-  test "retries to connect even with exceptions / exits / throws" do
-    # See https://github.com/plausible/ch/issues/208
-    bad_transport_opts = [sndbuf: nil]
-
-    logs =
-      capture_log(fn ->
-        {:ok, conn} =
-          Ch.start_link(database: Ch.Test.database(), transport_opts: bad_transport_opts)
-
-        :timer.sleep(100)
-
-        assert Process.alive?(conn)
-      end)
-
-    assert logs =~ "failed to connect: ** (ArgumentError) argument error"
+  test "connection setup failures leave the lazy pool alive" do
+    pool = start_supervised!({Ch, transport_opts: [sndbuf: nil]})
+    assert {:error, %ArgumentError{}} = Ch.query(pool, "SELECT 1")
+    assert Process.alive?(pool)
   end
 end

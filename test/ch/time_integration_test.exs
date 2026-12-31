@@ -81,7 +81,10 @@ defmodule Ch.TimeIntegrationTest do
         end)
       end
 
-    Ch.query!(pool, "INSERT INTO time_integration_ecto FORMAT RowBinary", rows, types: types)
+    Ch.query!(pool, [
+      "INSERT INTO time_integration_ecto FORMAT RowBinary\n",
+      Ch.RowBinary.encode_rows(rows, types)
+    ])
 
     query = "SELECT * FROM time_integration_ecto ORDER BY t"
 
@@ -102,7 +105,7 @@ defmodule Ch.TimeIntegrationTest do
              ]
            ]
 
-    result = Ch.query!(pool, query, [], format: "RowBinary", decode: false)
+    result = Ch.query!(pool, query, %{}, format: "RowBinary", decode: false)
 
     # Read the stored ticks as integers so decoding Time64(9) cannot hide lost precision.
     assert result.data
