@@ -62,6 +62,59 @@ defmodule Ch.HTTPTest do
     assert {:ok, _} = Mint.HTTP1.close(conn)
   end
 
+  describe "active Mint connections" do
+    setup do
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: true])
+      {:ok, port} = :inet.port(listener)
+      {:ok, conn} = Mint.HTTP1.connect(:http, "127.0.0.1", port, mode: :active)
+      {:ok, server} = :gen_tcp.accept(listener, 1_000)
+      :ok = :gen_tcp.close(listener)
+      request = HTTP.encode_request("SELECT {n:UInt8}", %{"n" => 42}, format: "CSV")
+      {:ok, conn, ref} = HTTP.request(conn, request)
+      assert Ch.Test.intercept_packets(server) =~ "POST /?param_n=42 HTTP/1.1"
+      {:ok, conn: conn, server: server, ref: ref}
+    end
+
+    test "delivers data before completion and ignores unrelated messages", %{
+      conn: conn,
+      server: server,
+      ref: ref
+    } do
+      assert :unknown = HTTP.stream(conn, :unrelated)
+      assert :unknown = HTTP.stream(conn, {:tcp, server, "other socket"})
+      :ok = :gen_tcp.send(server, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n4")
+      {conn, events} = stream_until(conn, {:data, ref, "4"}, [])
+      assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:data, ^ref, "4"}] = events
+
+      :ok = :gen_tcp.send(server, "2")
+      {conn, events} = stream_until(conn, {:done, ref}, [])
+      assert [{:data, ^ref, "2"}, {:done, ^ref}] = events
+      assert Mint.HTTP.open_request_count(conn) == 0
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "returns the connection and events on transport failure", %{conn: conn, server: server} do
+      :ok = :gen_tcp.close(server)
+      assert_receive {:tcp_closed, _} = message, 1_000
+
+      assert {:error, conn, %Mint.TransportError{reason: :closed}, []} =
+               HTTP.stream(conn, message)
+
+      refute Mint.HTTP.open?(conn)
+    end
+  end
+
+  defp stream_until(conn, target, acc) do
+    assert_receive {:tcp, _, _} = message, 1_000
+    assert {:ok, conn, events} = HTTP.stream(conn, message)
+
+    if target in events do
+      {conn, acc ++ events}
+    else
+      stream_until(conn, target, acc ++ events)
+    end
+  end
+
   property "timeout to deadline to timeout preserves the remaining timeout" do
     check all timeout <- integer(0..60_000) do
       round_tripped = timeout |> Ch.HTTP.to_deadline() |> Ch.HTTP.to_timeout()

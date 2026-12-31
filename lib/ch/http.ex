@@ -3,6 +3,7 @@ defmodule Ch.HTTP do
   ClickHouse HTTP helpers that work without a pool.
 
   Use `encode_request/3` and `decode_response/4` with any HTTP client.
+  On an active Mint connection, use `request/2` and `stream/2` for raw events.
   For a passive Mint HTTP/1 connection, `request/3` sends the encoded
   request and returns the updated connection and complete HTTP response.
   The caller owns the connection and decides when to close it.
@@ -272,6 +273,39 @@ defmodule Ch.HTTP do
   end
 
   @doc """
+  Sends a complete encoded request and returns immediately with a request reference.
+
+  On an active Mint connection, pass incoming messages to `stream/2` and
+  use the reference to identify this request's events. Keep the updated
+  connection returned by each call. For a buffered response on a passive
+  HTTP/1 connection, use `request/3`.
+  """
+  @spec request(Mint.HTTP.t(), request()) ::
+          {:ok, Mint.HTTP.t(), Mint.Types.request_ref()}
+          | {:error, Mint.HTTP.t(), Mint.Types.error()}
+  def request(conn, {method, path, headers, body}) when is_binary(body) or is_list(body) do
+    Mint.HTTP.request(conn, method, path, headers, body)
+  end
+
+  @doc """
+  Processes one socket message on an active Mint connection.
+
+  Returns the same events as `Mint.HTTP.stream/2`, including request references
+  and any events received before a transport error. Unrelated messages return
+  `:unknown`. A single message can produce zero or more events.
+
+  Consume `{:data, ref, bytes}` as they arrive or collect the final status,
+  headers, trailers and body for each reference. Call `decode_response/4`
+  only after `{:done, ref}`. This function never buffers a complete response
+  or receives messages on the caller's behalf.
+  """
+  @spec stream(Mint.HTTP.t(), term()) ::
+          {:ok, Mint.HTTP.t(), [Mint.Types.response()]}
+          | {:error, Mint.HTTP.t(), Mint.Types.error(), [Mint.Types.response()]}
+          | :unknown
+  defdelegate stream(conn, message), to: Mint.HTTP
+
+  @doc """
   Sends one encoded request over an idle, passive `Mint.HTTP1` connection.
 
   Returns the HTTP status, headers and body even for error responses.
@@ -284,7 +318,7 @@ defmodule Ch.HTTP do
   @spec request(HTTP1.t(), request(), timeout() | deadline()) ::
           {:ok, HTTP1.t(), Mint.Types.status(), Mint.Types.headers(), iodata()}
           | {:error, HTTP1.t(), Mint.Types.error()}
-  def request(conn, {method, path, headers, body}, timeout) do
+  def request(conn, encoded_request, timeout) do
     deadline = to_deadline(timeout)
 
     cond do
@@ -295,7 +329,7 @@ defmodule Ch.HTTP do
         {:error, conn, Mint.TransportError.exception(reason: :timeout)}
 
       true ->
-        with {:ok, conn, _ref} <- HTTP1.request(conn, method, path, headers, body) do
+        with {:ok, conn, _ref} <- request(conn, encoded_request) do
           recv(conn, deadline, [], nil, [], [])
         end
     end

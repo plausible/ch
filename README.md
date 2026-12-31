@@ -4,7 +4,8 @@
 [![Hex.pm badge](https://img.shields.io/badge/Package%20on%20hex.pm-informational)](https://hex.pm/packages/ch)
 
 Ch is an Elixir HTTP client for [ClickHouse](https://clickhouse.com).
-It sends SQL and pre-encoded data as one HTTP request and buffers the response.
+It sends SQL and pre-encoded data as one HTTP request. You can buffer the response
+or consume HTTP events as they arrive.
 
 This development branch uses NimblePool. Applications that depend on
 DBConnection, including the current Ecto ClickHouse adapter, should stay on
@@ -38,6 +39,35 @@ An HTTP error still returns a complete response. The decoder turns it into
 `{:error, %Ch.Error{}}`. On a transport failure, `request/3` returns
 `{:error, conn, reason}`. Close that connection and avoid replaying an insert
 whose outcome is unknown.
+
+### Receive events on an active Mint connection
+
+Use `Ch.HTTP.request/2` to send a request without waiting for the response.
+Pass each socket message to `Ch.HTTP.stream/2` in the process that owns
+the connection.
+
+```elixir
+require Mint.HTTP
+
+{:ok, conn} = Mint.HTTP1.connect(:http, "localhost", 8123, mode: :active)
+request = Ch.HTTP.encode_request("SELECT number FROM numbers(100)", %{}, format: "CSV")
+{:ok, conn, ref} = Ch.HTTP.request(conn, request)
+
+# Process one socket message in your receive loop.
+receive do
+  message when Mint.HTTP.is_connection_message(conn, message) ->
+    Ch.HTTP.stream(conn, message)
+end
+```
+
+On `{:ok, conn, events}`, keep the updated connection and process each event.
+For example, write each `{:data, ^ref, bytes}` chunk to a file. Continue
+until `{:done, ^ref}`. A message can contain zero or more events. For decoded
+rows, collect the final status, headers, trailers and body for that reference
+and call `Ch.HTTP.decode_response/4` once the response is complete.
+
+On `{:error, conn, reason, events}`, process any events that preceded the
+failure. Messages unrelated to the connection return `:unknown`.
 
 ## Start a pool
 
@@ -106,7 +136,7 @@ Ch.query!(pool, ["INSERT INTO events FORMAT RowBinaryWithNamesAndTypes\n", heade
 Ch.query!(pool, ["INSERT INTO events FORMAT CSV\n", "3,Grace\n"])
 ```
 
-Supply the full body up front. Lazy uploads and streamed reads are deferred.
+Supply the full body up front. Pooled queries buffer the entire response.
 For large inputs, keep each request within the memory available to the caller.
 
 ### JSON columns
