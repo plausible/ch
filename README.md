@@ -344,6 +344,56 @@ An HTTP error still returns a complete response. The decoder turns it into
 `{:error, conn, reason}`. Close that connection and avoid replaying an insert
 whose outcome is unknown.
 
+### Decode rows as they arrive
+
+Wrap an active Mint connection with `Ch.HTTP.new/1`. The client holds the
+connection and a decoder for each request. Keep the client returned by
+`Ch.HTTP.request/2` and `Ch.HTTP.stream/2`, even when a message produces
+no events. You can start using rows before the query finishes.
+
+```elixir
+defmodule Numbers do
+  require Mint.HTTP
+
+  def read(client, ref) do
+    receive do
+      message when Mint.HTTP.is_connection_message(client.conn, message) ->
+        case Ch.HTTP.stream(client, message) do
+          {:ok, client, events} ->
+            Enum.each(events, fn
+              {:columns, ^ref, names, types} -> IO.inspect(Enum.zip(names, types))
+              {:rows, ^ref, rows} -> IO.inspect(length(rows), label: "Rows received")
+              {:error, ^ref, error} -> raise error
+              _ -> :ok
+            end)
+
+            if {:done, ref} in events, do: client, else: read(client, ref)
+
+          {:error, _client, reason, _events} ->
+            raise reason
+        end
+    end
+  end
+end
+
+{:ok, conn} = Mint.HTTP1.connect(:http, "localhost", 8123, mode: :active)
+client = Ch.HTTP.new(conn)
+request = Ch.HTTP.encode_request("SELECT number FROM numbers(100000)")
+{:ok, client, ref} = Ch.HTTP.request(client, request)
+client = Numbers.read(client, ref)
+{:ok, _} = Ch.HTTP.close(client)
+```
+
+The example handles one request.
+For concurrent requests, route each event by reference. Treat rows as partial
+results until `{:done, ref}`. An HTTP error or incomplete row produces
+`{:error, ref, exception}`. A transport failure can also return events
+received before the failure. Unrelated messages return `:unknown`.
+
+For raw bytes, use `Ch.HTTP.request(client, request, decode: false)`.
+Custom formats such as CSV also produce `{:data, ref, bytes}` events.
+Active requests accept complete bodies. The caller controls timeouts.
+
 ## Caveats
 
 ### NULL in RowBinary

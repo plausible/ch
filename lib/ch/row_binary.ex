@@ -653,16 +653,30 @@ defmodule Ch.RowBinary do
   @doc false
   @spec decode_header(binary()) ::
           {:ok, names :: [String.t()], types :: [String.t()], rest :: binary} | :more
-  def decode_header(row_binary_with_names_and_types)
+  def decode_header(data) do
+    case decode_header_continue(data, nil) do
+      {:more, _, _} -> :more
+      complete -> complete
+    end
+  end
+
+  @doc false
+  def decode_header_continue(data, {:names, left, count, acc}) do
+    decode_header_names(data, left, count, acc)
+  end
+
+  def decode_header_continue(data, {:types, left, acc, names}) do
+    decode_header_types(data, left, acc, names)
+  end
 
   for {pattern, value} <- varints do
-    def decode_header(<<unquote(pattern), rest::bytes>>) do
+    def decode_header_continue(<<unquote(pattern), rest::bytes>>, nil) do
       decode_header_names(rest, unquote(value), unquote(value), _acc = [])
     end
   end
 
-  def decode_header(<<_bin::bytes>>) do
-    :more
+  def decode_header_continue(bin, nil) do
+    {:more, bin, nil}
   end
 
   defp decode_header_names(<<rest::bytes>>, 0, count, names) do
@@ -680,8 +694,8 @@ defmodule Ch.RowBinary do
     end
   end
 
-  defp decode_header_names(<<_bin::bytes>>, _left, _count, _acc) do
-    :more
+  defp decode_header_names(bin, left, count, acc) do
+    {:more, bin, {:names, left, count, acc}}
   end
 
   defp decode_header_types(<<rest::bytes>>, 0, types, names) do
@@ -699,8 +713,8 @@ defmodule Ch.RowBinary do
     end
   end
 
-  defp decode_header_types(<<_bin::bytes>>, _count, _acc, _names) do
-    :more
+  defp decode_header_types(bin, count, acc, names) do
+    {:more, bin, {:types, count, acc, names}}
   end
 
   # Copy column metadata so it can outlive the response buffer.

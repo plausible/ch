@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `Ch.HTTP` helpers for encoding requests, decoding responses and using your own Mint connection.
+- Add `Ch.HTTP` helpers for encoding requests, decoding responses and streaming rows on your own Mint connection.
 - Speed up RowBinary encoding for length prefixes that take 2 to 8 bytes. https://github.com/plausible/ch/pull/528
 - Mark the option validation helpers and `Ch.Error.query_id/1` as introduced in v0.10.0. Remove `Ch.common_option/0`. Use `Ch.start_option/0` or `Ch.query_option/0` in typespecs. https://github.com/plausible/ch/pull/501
 - Speed up RowBinary encoding for UInt64, Int64, Int128 and Int256. https://github.com/plausible/ch/pull/532
