@@ -1,30 +1,29 @@
 defmodule Ch.Connection do
   @moduledoc false
   @behaviour NimblePool
-  require Logger
   alias Mint.HTTP1
   alias Ch.HTTP
 
   def start_link(opts) do
-    idle = Keyword.get(opts, :worker_idle_timeout, 5_000)
+    idle = Keyword.fetch!(opts, :worker_idle_timeout)
 
     config = %{
       endpoint: endpoint(opts),
-      transport_opts: Keyword.get(opts, :transport_opts, []),
+      transport_opts: Keyword.fetch!(opts, :transport_opts),
       defaults: Keyword.take(opts, [:database, :username, :password, :settings])
     }
 
     NimblePool.start_link(
       worker: {__MODULE__, config},
       name: opts[:name],
-      pool_size: Keyword.get(opts, :pool_size, 20),
+      pool_size: Keyword.fetch!(opts, :pool_size),
       worker_idle_timeout: if(idle != :infinity, do: idle),
       lazy: true
     )
   end
 
   defp endpoint(opts) do
-    uri = URI.parse(Keyword.get(opts, :url, "http://localhost:8123"))
+    uri = URI.parse(Keyword.fetch!(opts, :url))
 
     scheme =
       case opts[:scheme] || uri.scheme do
@@ -36,20 +35,19 @@ defmodule Ch.Connection do
   end
 
   def query(pool, body, params, opts) do
-    timeout = Keyword.get(opts, :timeout, 30_000)
+    timeout = Keyword.fetch!(opts, :timeout)
     deadline = HTTP.to_deadline(timeout)
 
     NimblePool.checkout!(
       pool,
       :request,
       fn from, {conn, config} ->
-        {path, headers} = HTTP.prepare(params, opts, config.defaults)
+        request = HTTP.encode_request(body, params, opts, config.defaults)
 
         with {:ok, conn} <- connect(conn, from, config, deadline),
              :ok <- set_send_timeout(conn, config, deadline),
              {:ok, conn, status, headers, data} <-
-               HTTP.request(conn, path, headers, body, deadline) do
-          conn = check_server(conn, headers)
+               HTTP.request(conn, request, deadline) do
           {{:ok, status, headers, data}, conn}
         else
           {:error, _conn, reason} -> {{:error, reason}, :discard}
@@ -63,7 +61,7 @@ defmodule Ch.Connection do
       {:error, Mint.TransportError.exception(reason: :timeout)}
   end
 
-  # A failed probe can only replace an idle socket. Once request/5 starts,
+  # A failed probe can only replace an idle socket. Once request/3 starts,
   # a lost response could mean an INSERT was committed, so never replay it.
   defp connect(conn, from, config, deadline) when not is_nil(conn) do
     case HTTP1.recv(conn, 0, 0) do
@@ -103,24 +101,6 @@ defmodule Ch.Connection do
     case transport.setopts(HTTP1.get_socket(conn), send_timeout: timeout) do
       :ok -> :ok
       {:error, reason} -> {:error, Mint.TransportError.exception(reason: reason)}
-    end
-  end
-
-  defp check_server(conn, headers) do
-    actual = :proplists.get_value("x-clickhouse-server-display-name", headers, nil)
-
-    case HTTP1.get_private(conn, :server_display_name) do
-      nil ->
-        HTTP1.put_private(conn, :server_display_name, actual)
-
-      expected ->
-        if actual && actual != expected do
-          Logger.warning(
-            "Server mismatch detected. Expected #{inspect(expected)} but got #{inspect(actual)}!"
-          )
-        end
-
-        conn
     end
   end
 

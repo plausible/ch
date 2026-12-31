@@ -4,6 +4,64 @@ defmodule Ch.HTTPTest do
 
   doctest Ch.HTTP
 
+  alias Ch.HTTP
+
+  test "encodes parameters and preserves the exact iodata supplied by the caller" do
+    body = ["INSERT INTO {table:Identifier} FORMAT RowBinary\n", [<<1>> | <<2>>]]
+
+    assert {"POST", path, headers, ^body} =
+             HTTP.encode_request(body, %{"table" => "events"},
+               database: "default",
+               username: "reader",
+               settings: [async_insert: 0],
+               headers: [{"X-ClickHouse-Database", "app"}]
+             )
+
+    assert URI.decode_query(URI.parse(path).query) == %{
+             "param_table" => "events",
+             "async_insert" => "0"
+           }
+
+    assert for({"x-clickhouse-database", db} <- headers, do: db) == ["app"]
+    assert {"x-clickhouse-user", "reader"} in headers
+  end
+
+  test "decodes response iodata and leaves raw bytes intact" do
+    headers = [{"X-ClickHouse-Format", "RowBinaryWithNamesAndTypes"}]
+    data = [Ch.RowBinary.encode_names_and_types(["n"], ["UInt8"]), <<42>>]
+
+    assert {:ok, %Ch.Result{columns: ["n"], types: ["UInt8"], rows: [[42]]}} =
+             HTTP.decode_response(200, headers, data)
+
+    assert {:ok, %Ch.Result{data: ^data, rows: nil}} =
+             HTTP.decode_response(200, headers, data, decode: false)
+  end
+
+  test "handles an error response from another HTTP client" do
+    headers = [{"X-ClickHouse-Query-Id", "q1"}, {"X-ClickHouse-Exception-Code", "62"}]
+
+    assert {:error, %Ch.Error{status: 400, code: 62, message: "syntax error"} = error} =
+             HTTP.decode_response(400, headers, ["syntax ", "error"])
+
+    assert Ch.Error.query_id(error) == "q1"
+  end
+
+  test "uses caller-owned Mint state for successive requests without a pool" do
+    {:ok, conn} = Mint.HTTP1.connect(:http, "localhost", 8123, mode: :passive)
+    request = HTTP.encode_request("SELECT {n:UInt8}", %{"n" => 42})
+
+    assert {:error, ^conn, %Mint.TransportError{reason: :timeout}} =
+             HTTP.request(conn, request, 0)
+
+    assert {:ok, conn, status, headers, data} =
+             HTTP.request(conn, HTTP.encode_request("SELECT missing_column"), 5_000)
+
+    assert {:error, %Ch.Error{}} = HTTP.decode_response(status, headers, data)
+    assert {:ok, conn, 200, headers, data} = HTTP.request(conn, request, :infinity)
+    assert {:ok, %Ch.Result{rows: [[42]]}} = HTTP.decode_response(200, headers, data)
+    assert {:ok, _} = Mint.HTTP1.close(conn)
+  end
+
   property "timeout to deadline to timeout preserves the remaining timeout" do
     check all timeout <- integer(0..60_000) do
       round_tripped = timeout |> Ch.HTTP.to_deadline() |> Ch.HTTP.to_timeout()

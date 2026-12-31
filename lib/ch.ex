@@ -2,6 +2,15 @@ defmodule Ch do
   @moduledoc "Minimal HTTP ClickHouse client."
   alias Ch.{Connection, Result}
 
+  # Kernel.to_timeout/1 was added in Elixir 1.17.
+  if function_exported?(Kernel, :to_timeout, 1) do
+    @idle_timeout Kernel.to_timeout(second: 5)
+    @query_timeout Kernel.to_timeout(second: 30)
+  else
+    @idle_timeout :timer.seconds(5)
+    @query_timeout :timer.seconds(30)
+  end
+
   @common_options [
     database: [
       type: :string,
@@ -34,17 +43,21 @@ defmodule Ch do
   start_options = [
     url: [
       type: {:custom, __MODULE__, :validate_url, []},
+      default: "http://localhost:8123",
       type_spec: quote(do: String.t()),
       redact: true,
-      doc:
-        "HTTP or HTTPS endpoint, defaulting to http://localhost:8123. Explicit scheme, hostname and port take precedence."
+      doc: "HTTP or HTTPS endpoint. Explicit scheme, hostname and port take precedence."
     ],
-    pool_size: [type: :pos_integer, doc: "Maximum open connections. Defaults to 20."],
-    name: [type: :any, type_spec: quote(do: GenServer.name()), doc: "Registered pool name."],
+    pool_size: [type: :pos_integer, default: 20, doc: "Maximum open connections."],
+    name: [
+      type: {:custom, __MODULE__, :validate_name, []},
+      type_spec: quote(do: GenServer.name()),
+      doc: "Registered pool name."
+    ],
     worker_idle_timeout: [
       type: :timeout,
-      doc:
-        "Idle connection expiry in milliseconds. Defaults to 5,000. Use :infinity to disable expiry."
+      default: @idle_timeout,
+      doc: "Idle connection expiry in milliseconds. Use :infinity to disable expiry."
     ],
     configure: [
       type: {:fun, 1},
@@ -69,7 +82,8 @@ defmodule Ch do
       doc: "HTTP port. Defaults to `8123`."
     ],
     transport_opts: [
-      type: :any,
+      type: :keyword_list,
+      default: [],
       type_spec: quote(do: [:gen_tcp.connect_option() | :ssl.tls_client_option()]),
       type_doc: "list of `t::gen_tcp.connect_option/0` or `t::ssl.tls_client_option/0`",
       doc: "Options for the underlying transport. See `Mint.HTTP1.connect/4`."
@@ -113,18 +127,23 @@ defmodule Ch do
 
   @doc """
   Starts a lazy pool of HTTP/1 connections. The first query opens a socket.
+  Ch validates startup options after running the optional configuration function.
+  Invalid options raise an ArgumentError.
 
   #{NimbleOptions.docs(@start_schema)}
   """
   @spec start_link([start_option]) :: GenServer.on_start()
   def start_link(opts \\ []) do
-    opts = if configure = opts[:configure], do: configure.(opts), else: opts
+    opts =
+      case opts[:configure] do
+        configure when is_function(configure, 1) -> configure.(opts)
+        _ -> opts
+      end
 
-    if Keyword.has_key?(opts, :url) and match?({:error, _}, validate_url(opts[:url])) do
-      raise ArgumentError, "invalid ClickHouse endpoint URL"
+    case validate_start_options(opts) do
+      {:ok, validated} -> Connection.start_link(validated)
+      {:error, error} -> raise error
     end
-
-    Connection.start_link(opts)
   end
 
   @doc "Returns a supervisor child specification for a pool."
@@ -157,8 +176,9 @@ defmodule Ch do
 
   def query(pool, body, params, opts)
       when is_map(params) and (is_binary(body) or is_list(body)) do
-    with {:ok, status, headers, data} <- Connection.query(pool, body, params, opts) do
-      Result.decode(status, headers, data, Keyword.get(opts, :decode, true))
+    with {:ok, status, headers, data} <-
+           Connection.query(pool, body, params, Keyword.put_new(opts, :timeout, @query_timeout)) do
+      Ch.HTTP.decode_response(status, headers, data, opts)
     end
   end
 
@@ -179,20 +199,20 @@ defmodule Ch do
   end
 
   @doc """
-  Validates Ch startup options.
+  Validates Ch startup options and fills in pool defaults.
 
   Returns `{:ok, validated_options}` or `{:error, %ArgumentError{}}` with a message
   describing the validation failure.
 
   Pass a keyword list containing only Ch startup options. To check the Ch keys
   in a list that also includes custom options, use
-  `Keyword.take/2` with `start_option_keys/0`. Pass the full list to
-  `start_link/1` or `child_spec/1`.
+  `Keyword.take/2` with `start_option_keys/0`.
 
       iex> ch_opts = Keyword.take([hostname: "localhost", custom: 5], Ch.start_option_keys())
       [hostname: "localhost"]
-      iex> Ch.validate_start_options(ch_opts)
-      {:ok, [hostname: "localhost"]}
+      iex> {:ok, opts} = Ch.validate_start_options(ch_opts)
+      iex> {opts[:hostname], opts[:pool_size]}
+      {"localhost", 20}
   """
   @doc since: "0.10.0"
   @spec validate_start_options(Keyword.t()) ::
@@ -256,6 +276,12 @@ defmodule Ch do
   end
 
   @doc false
+  def validate_name(name) when is_atom(name), do: {:ok, name}
+  def validate_name({:global, _} = name), do: {:ok, name}
+  def validate_name({:via, module, _} = name) when is_atom(module), do: {:ok, name}
+  def validate_name(_), do: {:error, "expected a registered process name"}
+
+  @doc false
   def validate_url(value) do
     with true <- is_binary(value),
          {:ok,
@@ -285,7 +311,11 @@ defmodule Ch do
          Enum.all?(settings, fn
            {k, v} -> (is_atom(k) or is_binary(k)) and (is_binary(v) or is_number(v) or is_atom(v))
            _ -> false
-         end), do: {:ok, settings}, else: {:error, "expected a map or list of setting pairs"}
+         end) do
+      {:ok, settings}
+    else
+      {:error, "expected a map or list of setting pairs"}
+    end
   end
 
   if Code.ensure_loaded?(Ecto.ParameterizedType) do

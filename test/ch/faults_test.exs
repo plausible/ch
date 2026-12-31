@@ -1,7 +1,6 @@
 defmodule Ch.FaultsTest do
   use ExUnit.Case, async: true
   import Ch.Test, only: [intercept_packets: 1]
-  import ExUnit.CaptureLog
   alias Ch.Result
 
   @socket_opts [:binary, {:active, true}, {:packet, :raw}]
@@ -54,20 +53,6 @@ defmodule Ch.FaultsTest do
   test "reconnects after a Connection: close response", ctx do
     successful_query(ctx, "Connection: close\r\n")
     successful_query(ctx)
-  end
-
-  test "warns when the same connection reports a different server name", ctx do
-    socket = successful_query(ctx, "X-ClickHouse-Server-Display-Name: first\r\n")
-
-    log =
-      capture_log(fn ->
-        query = Task.async(fn -> Ch.query!(ctx.pool, "SELECT 1") end)
-        _request = intercept_packets(socket)
-        reply(socket, "X-ClickHouse-Server-Display-Name: second\r\n")
-        assert %Result{rows: [[1]]} = Task.await(query)
-      end)
-
-    assert log =~ ~s(Server mismatch detected. Expected "first" but got "second"!)
   end
 
   test "the query timeout also bounds a stalled upload", ctx do

@@ -1,5 +1,12 @@
 defmodule Ch.HTTP do
-  @moduledoc false
+  @moduledoc """
+  ClickHouse HTTP helpers that work without a pool.
+
+  Use `encode_request/3` and `decode_response/4` with any HTTP client.
+  For a passive Mint HTTP/1 connection, `request/3` sends the encoded
+  request and returns the updated connection and complete HTTP response.
+  The caller owns the connection and decides when to close it.
+  """
   alias Mint.HTTP1
 
   import Kernel, except: [to_timeout: 1]
@@ -201,7 +208,29 @@ defmodule Ch.HTTP do
 
   @user_agent "ch/" <> Mix.Project.config()[:version]
 
-  def prepare(params, opts, defaults) do
+  @type request :: {String.t(), String.t(), Mint.Types.headers(), iodata()}
+
+  @doc """
+  Builds the method, path, headers and body for a ClickHouse request.
+
+  The body is passed through as iodata. Parameters and settings go in the
+  URL. Explicit headers override the database, authentication and format
+  options. The result can contain credentials.
+
+      iex> {method, path, headers, body} = Ch.HTTP.encode_request("SELECT {n:UInt8}", %{"n" => 1})
+      iex> {method, path, body}
+      {"POST", "/?param_n=1", "SELECT {n:UInt8}"}
+      iex> {"x-clickhouse-format", "RowBinaryWithNamesAndTypes"} in headers
+      true
+  """
+  @spec encode_request(iodata(), Ch.query_params(), [Ch.query_option()]) :: request()
+  def encode_request(body, params \\ %{}, opts \\ []) do
+    encode_request(body, params, opts, [])
+  end
+
+  @doc false
+  def encode_request(body, params, opts, defaults)
+      when is_map(params) and (is_binary(body) or is_list(body)) do
     settings = Map.merge(settings(defaults), settings(opts))
     headers = Enum.map(Keyword.get(opts, :headers, []), fn {k, v} -> {String.downcase(k), v} end)
 
@@ -213,7 +242,7 @@ defmodule Ch.HTTP do
       |> put_new("x-clickhouse-user", opts[:username] || defaults[:username])
       |> put_new("x-clickhouse-key", opts[:password] || defaults[:password])
 
-    {path(params, settings), headers}
+    {"POST", path(params, settings), headers, body}
   end
 
   defp settings(opts),
@@ -225,10 +254,50 @@ defmodule Ch.HTTP do
     if List.keymember?(headers, key, 0), do: headers, else: [{key, value} | headers]
   end
 
-  def request(conn, path, headers, body, deadline) do
-    with :ok <- check_deadline(deadline),
-         {:ok, conn, _ref} <- HTTP1.request(conn, "POST", path, headers, body) do
-      recv(conn, deadline, [], nil, [], [])
+  @doc """
+  Decodes a complete ClickHouse HTTP response, including any trailers.
+
+  Self-describing RowBinary results are decoded by default. Pass `decode: false`
+  to keep the original response bytes. HTTP errors retain status and headers.
+
+      iex> {:ok, result} = Ch.HTTP.decode_response(200, [{"X-ClickHouse-Format", "CSV"}], "1\\n")
+      iex> result.data
+      "1\\n"
+  """
+  @spec decode_response(Mint.Types.status(), Mint.Types.headers(), iodata(), [Ch.query_option()]) ::
+          {:ok, Ch.Result.t()} | {:error, Ch.Error.t()}
+  def decode_response(status, headers, data, opts \\ []) do
+    headers = Enum.map(headers, fn {name, value} -> {String.downcase(name, :ascii), value} end)
+    Ch.Result.decode(status, headers, data, Keyword.get(opts, :decode, true))
+  end
+
+  @doc """
+  Sends one encoded request over an idle, passive `Mint.HTTP1` connection.
+
+  Returns the HTTP status, headers and body even for error responses.
+  Use `decode_response/4` to interpret them. Always use the returned connection
+  for subsequent requests. Close it after a transport error or timeout.
+
+  The timeout bounds response reads. Configure the socket's send timeout
+  when connecting. This function never retries or checks out a pool worker.
+  """
+  @spec request(HTTP1.t(), request(), timeout() | deadline()) ::
+          {:ok, HTTP1.t(), Mint.Types.status(), Mint.Types.headers(), iodata()}
+          | {:error, HTTP1.t(), Mint.Types.error()}
+  def request(conn, {method, path, headers, body}, timeout) do
+    deadline = to_deadline(timeout)
+
+    cond do
+      HTTP1.open_request_count(conn) != 0 ->
+        raise ArgumentError, "expected a Mint connection with no outstanding requests"
+
+      to_timeout(deadline) == 0 ->
+        {:error, conn, Mint.TransportError.exception(reason: :timeout)}
+
+      true ->
+        with {:ok, conn, _ref} <- HTTP1.request(conn, method, path, headers, body) do
+          recv(conn, deadline, [], nil, [], [])
+        end
     end
   end
 
@@ -264,11 +333,5 @@ defmodule Ch.HTTP do
           {:error, conn, error, _} -> {:error, conn, error}
         end
     end
-  end
-
-  defp check_deadline(deadline) do
-    if to_timeout(deadline) == 0,
-      do: {:error, Mint.TransportError.exception(reason: :timeout)},
-      else: :ok
   end
 end

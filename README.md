@@ -10,8 +10,38 @@ This development branch uses NimblePool. Applications that depend on
 DBConnection, including the current Ecto ClickHouse adapter, should stay on
 the released API. Ch's Ecto type conversions remain available.
 
+## Use your own HTTP client
+
+`Ch.HTTP.encode_request/3` builds a request without opening a socket.
+Give the method, path, headers and body to your HTTP client. Pass the complete
+response to `Ch.HTTP.decode_response/4`, including trailers if present.
+Both helpers work without a pool.
+
+```elixir
+{"POST", path, headers, body} =
+  Ch.HTTP.encode_request("SELECT {n:UInt8}", %{"n" => 42})
+```
+
+If you already use Mint, `Ch.HTTP.request/3` can handle one request at a time
+on a passive HTTP/1 connection. Keep the returned connection for the next
+request. You control when to connect and close it.
+
+```elixir
+{:ok, conn} = Mint.HTTP1.connect(:http, "localhost", 8123, mode: :passive)
+request = Ch.HTTP.encode_request("SELECT {n:UInt8}", %{"n" => 42})
+{:ok, conn, status, headers, data} = Ch.HTTP.request(conn, request, 5_000)
+{:ok, %Ch.Result{rows: [[42]]}} = Ch.HTTP.decode_response(status, headers, data)
+{:ok, _} = Mint.HTTP1.close(conn)
+```
+
+An HTTP error still returns a complete response. The decoder turns it into
+`{:error, %Ch.Error{}}`. On a transport failure, `request/3` returns
+`{:error, conn, reason}`. Close that connection and avoid replaying an insert
+whose outcome is unknown.
+
 ## Start a pool
 
+Ch validates pool options at startup after running any configuration function.
 The pool opens connections on demand. It uses `http://localhost:8123` by default.
 
 ```elixir

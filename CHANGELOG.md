@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use `Ch.HTTP.encode_request/3` and `Ch.HTTP.decode_response/4` with any HTTP client, or send the request over a caller-owned Mint connection with `Ch.HTTP.request/3`.
+- **Breaking** — Validate pool options at startup after `:configure` runs. Query validation stays opt-in.
 - **Breaking** — Replace DBConnection with a lazy NimblePool. Use `Ch.start_link(url: "http://localhost:8123")`. Connections open on the first request. Idle workers expire without a ping. DBConnection options, checkouts, transactions, `Ch.run`, `Ch.Query` and `Ch.Stream` are removed.
 - **Breaking** — Pass SQL parameters as a map. Replace `Ch.query!(pool, "SELECT {$0:UInt8}", [1])` with `Ch.query!(pool, "SELECT {$0:UInt8}", %{"$0" => 1})`. Multipart requests are removed.
 - **Breaking** — Supply complete request bodies. Replace `Ch.query!(pool, sql, rows, types: types)` with `Ch.query!(pool, [sql, ?\n, Ch.RowBinary.encode_rows(rows, types)])`. Encode any names-and-types header explicitly. Streamed reads and uploads are deferred.
