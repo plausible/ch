@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Send a request with `Ch.HTTP.request/2` and consume raw Mint events with `Ch.HTTP.stream/2` on an active connection.
+- Use `Ch.HTTP.request/2` and `Ch.HTTP.stream/2` to receive column metadata and complete RowBinary rows as they arrive on an active Mint connection. Use `decode: false` for raw bytes.
 - Use `Ch.HTTP.encode_request/3` and `Ch.HTTP.decode_response/4` with any HTTP client, or send the request over a caller-owned Mint connection with `Ch.HTTP.request/3`.
 - **Breaking** — Validate pool options at startup after `:configure` runs. Query validation stays opt-in.
 - **Breaking** — Replace DBConnection with a lazy NimblePool. Use `Ch.start_link(url: "http://localhost:8123")`. Connections open on the first request. Idle workers expire without a ping. DBConnection options, checkouts, transactions, `Ch.run`, `Ch.Query` and `Ch.Stream` are removed.

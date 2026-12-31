@@ -3,11 +3,12 @@ defmodule Ch.HTTP do
   ClickHouse HTTP helpers that work without a pool.
 
   Use `encode_request/3` and `decode_response/4` with any HTTP client.
-  On an active Mint connection, use `request/2` and `stream/2` for raw events.
+  On an active Mint connection, use `request/2` and `stream/2` for incremental rows.
   For a passive Mint HTTP/1 connection, `request/3` sends the encoded
   request and returns the updated connection and complete HTTP response.
   The caller owns the connection and decides when to close it.
   """
+  alias Ch.HTTP.Response
   alias Mint.HTTP1
 
   import Kernel, except: [to_timeout: 1]
@@ -272,53 +273,56 @@ defmodule Ch.HTTP do
     Ch.Result.decode(status, headers, data, Keyword.get(opts, :decode, true))
   end
 
-  @doc """
-  Sends a complete encoded request and returns immediately with a request reference.
+  @typedoc """
+  A Mint response event, decoded column metadata or a batch of complete rows.
+  """
+  @type event ::
+          Mint.Types.response()
+          | {:columns, Mint.Types.request_ref(), [String.t()], [String.t()]}
+          | {:rows, Mint.Types.request_ref(), [[term()]]}
 
-  On an active Mint connection, pass incoming messages to `stream/2` and
-  use the reference to identify this request's events. Keep the updated
-  connection returned by each call. For a buffered response on a passive
-  HTTP/1 connection, use `request/3`.
+  @doc """
+  Sends a complete request and registers its response decoder on the returned
+  Mint connection. Pass socket messages to `stream/2` in the owning process.
+
+  Use the request reference to match events. Each request has independent
+  decoding state. For raw bytes, use `request(conn, request, decode: false)`.
   """
   @spec request(Mint.HTTP.t(), request()) ::
           {:ok, Mint.HTTP.t(), Mint.Types.request_ref()}
           | {:error, Mint.HTTP.t(), Mint.Types.error()}
-  def request(conn, {method, path, headers, body}) when is_binary(body) or is_list(body) do
-    Mint.HTTP.request(conn, method, path, headers, body)
-  end
+  def request(conn, request), do: request(conn, request, [])
 
   @doc """
-  Processes one socket message on an active Mint connection.
+  Sends a request on a caller-owned connection.
 
-  Returns the same events as `Mint.HTTP.stream/2`, including request references
-  and any events received before a transport error. Unrelated messages return
-  `:unknown`. A single message can produce zero or more events.
+  With keyword options, returns a reference as in `request/2`. Set
+  `decode: false` to receive raw data events for successful responses.
 
-  Consume `{:data, ref, bytes}` as they arrive or collect the final status,
-  headers, trailers and body for each reference. Call `decode_response/4`
-  only after `{:done, ref}`. This function never buffers a complete response
-  or receives messages on the caller's behalf.
+  With a timeout or deadline, waits for a complete HTTP response on an idle,
+  passive HTTP/1 connection. Use `decode_response/4` to interpret the result.
+  The timeout bounds response reads. Set the send timeout when connecting.
+
+  Keep the returned connection for subsequent requests. Close it after a
+  transport error or timeout. Ch never retries an active request.
   """
-  @spec stream(Mint.HTTP.t(), term()) ::
-          {:ok, Mint.HTTP.t(), [Mint.Types.response()]}
-          | {:error, Mint.HTTP.t(), Mint.Types.error(), [Mint.Types.response()]}
-          | :unknown
-  defdelegate stream(conn, message), to: Mint.HTTP
-
-  @doc """
-  Sends one encoded request over an idle, passive `Mint.HTTP1` connection.
-
-  Returns the HTTP status, headers and body even for error responses.
-  Use `decode_response/4` to interpret them. Always use the returned connection
-  for subsequent requests. Close it after a transport error or timeout.
-
-  The timeout bounds response reads. Configure the socket's send timeout
-  when connecting. This function never retries or checks out a pool worker.
-  """
+  @spec request(Mint.HTTP.t(), request(), decode: boolean()) ::
+          {:ok, Mint.HTTP.t(), Mint.Types.request_ref()}
+          | {:error, Mint.HTTP.t(), Mint.Types.error()}
   @spec request(HTTP1.t(), request(), timeout() | deadline()) ::
           {:ok, HTTP1.t(), Mint.Types.status(), Mint.Types.headers(), iodata()}
           | {:error, HTTP1.t(), Mint.Types.error()}
-  def request(conn, encoded_request, timeout) do
+  def request(conn, {method, path, headers, body}, opts)
+      when is_list(opts) and (is_binary(body) or is_list(body)) do
+    decode? = Keyword.get(opts, :decode, true)
+
+    with {:ok, conn, ref} <- Mint.HTTP.request(conn, method, path, headers, body) do
+      {:ok, Response.register(conn, ref, decode?), ref}
+    end
+  end
+
+  def request(conn, {method, path, headers, body}, timeout)
+      when is_integer(timeout) or timeout == :infinity or is_tuple(timeout) do
     deadline = to_deadline(timeout)
 
     cond do
@@ -329,9 +333,43 @@ defmodule Ch.HTTP do
         {:error, conn, Mint.TransportError.exception(reason: :timeout)}
 
       true ->
-        with {:ok, conn, _ref} <- request(conn, encoded_request) do
+        with {:ok, conn, _ref} <- HTTP1.request(conn, method, path, headers, body) do
           recv(conn, deadline, [], nil, [], [])
         end
+    end
+  end
+
+  @doc """
+  Parses a socket message and returns events tagged with the request reference.
+
+  For a successful `RowBinaryWithNamesAndTypes` response, expect one
+  `{:columns, ref, names, types}` event and a `{:rows, ref, rows}` event
+  whenever complete rows are available. A single message may contain both
+  metadata and rows. Only incomplete data carries over to the next call.
+  Other formats and requests sent with `decode: false` emit raw `:data` events.
+
+  Keep the returned connection even when no events were emitted. Mint status,
+  headers and trailers pass through. Each request ends with `{:done, ref}` or
+  `{:error, ref, exception}`. A later error can follow earlier rows. On a
+  transport failure, process any returned events before handling the failure.
+  Unrelated messages return `:unknown`.
+  """
+  @spec stream(Mint.HTTP.t(), term()) ::
+          {:ok, Mint.HTTP.t(), [event()]}
+          | {:error, Mint.HTTP.t(), Mint.Types.error(), [event()]}
+          | :unknown
+  def stream(conn, message) do
+    case Mint.HTTP.stream(conn, message) do
+      {:ok, conn, events} ->
+        {conn, events} = Response.stream(conn, events)
+        {:ok, conn, events}
+
+      {:error, conn, reason, events} ->
+        {conn, events} = Response.stream(conn, events)
+        {:error, Response.close(conn), reason, events}
+
+      :unknown ->
+        :unknown
     end
   end
 

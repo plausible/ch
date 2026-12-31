@@ -40,34 +40,54 @@ An HTTP error still returns a complete response. The decoder turns it into
 `{:error, conn, reason}`. Close that connection and avoid replaying an insert
 whose outcome is unknown.
 
-### Receive events on an active Mint connection
+### Decode rows as they arrive
 
-Use `Ch.HTTP.request/2` to send a request without waiting for the response.
-Pass each socket message to `Ch.HTTP.stream/2` in the process that owns
-the connection.
+On an active Mint connection, `Ch.HTTP.request/2` registers a decoder for
+each request reference. Keep the connection returned by `Ch.HTTP.stream/2`
+between messages. It carries unfinished headers and rows. The first batch
+can arrive before the server finishes the query.
 
 ```elixir
-require Mint.HTTP
+defmodule Numbers do
+  require Mint.HTTP
+
+  def read(conn, ref) do
+    receive do
+      message when Mint.HTTP.is_connection_message(conn, message) ->
+        case Ch.HTTP.stream(conn, message) do
+          {:ok, conn, events} ->
+            Enum.each(events, fn
+              {:columns, ^ref, names, types} -> IO.inspect(Enum.zip(names, types))
+              {:rows, ^ref, rows} -> IO.inspect(length(rows), label: "Rows received")
+              {:error, ^ref, error} -> raise error
+              _ -> :ok
+            end)
+
+            if {:done, ref} in events, do: conn, else: read(conn, ref)
+
+          {:error, _conn, reason, _events} ->
+            raise reason
+        end
+    end
+  end
+end
 
 {:ok, conn} = Mint.HTTP1.connect(:http, "localhost", 8123, mode: :active)
-request = Ch.HTTP.encode_request("SELECT number FROM numbers(100)", %{}, format: "CSV")
+request = Ch.HTTP.encode_request("SELECT number FROM numbers(100000)")
 {:ok, conn, ref} = Ch.HTTP.request(conn, request)
-
-# Process one socket message in your receive loop.
-receive do
-  message when Mint.HTTP.is_connection_message(conn, message) ->
-    Ch.HTTP.stream(conn, message)
-end
+conn = Numbers.read(conn, ref)
+{:ok, _} = Mint.HTTP.close(conn)
 ```
 
-On `{:ok, conn, events}`, keep the updated connection and process each event.
-For example, write each `{:data, ^ref, bytes}` chunk to a file. Continue
-until `{:done, ^ref}`. A message can contain zero or more events. For decoded
-rows, collect the final status, headers, trailers and body for that reference
-and call `Ch.HTTP.decode_response/4` once the response is complete.
+A message may yield zero or more events. The example handles one request.
+For concurrent requests, route each event by reference. Treat rows as partial
+results until `{:done, ref}`. An HTTP error or incomplete row produces
+`{:error, ref, exception}`. A transport failure can also return events
+received before the failure. Unrelated messages return `:unknown`.
 
-On `{:error, conn, reason, events}`, process any events that preceded the
-failure. Messages unrelated to the connection return `:unknown`.
+For raw bytes, use `Ch.HTTP.request(conn, request, decode: false)`.
+Custom formats such as CSV also produce `{:data, ref, bytes}` events.
+Active requests accept complete bodies. The caller controls timeouts.
 
 ## Start a pool
 

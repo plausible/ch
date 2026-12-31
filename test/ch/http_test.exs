@@ -93,6 +93,207 @@ defmodule Ch.HTTPTest do
       assert {:ok, _} = Mint.HTTP.close(conn)
     end
 
+    test "emits a complete row while the next string is still in flight", %{
+      conn: conn,
+      server: server,
+      ref: ref
+    } do
+      names = ["id", "text"]
+      types = ["UInt8", "String"]
+      header = Ch.RowBinary.encode_names_and_types(names, types)
+      text = String.duplicate("é", 70)
+      rows = Ch.RowBinary.encode_rows([[1, "one"], [2, text]], types)
+      <<first::binary-size(7), rest::binary>> = IO.iodata_to_binary(rows)
+      size = IO.iodata_length([header, rows])
+
+      :ok =
+        :gen_tcp.send(server, [
+          "HTTP/1.1 100 Continue\r\n\r\n",
+          response_headers(size),
+          header,
+          first
+        ])
+
+      {conn, events} = stream_until(conn, {:rows, ref, [[1, "one"]]}, [])
+
+      assert [
+               {:status, ^ref, 100},
+               {:headers, ^ref, []},
+               {:status, ^ref, 200},
+               {:headers, ^ref, _},
+               {:columns, ^ref, ^names, ^types},
+               {:rows, ^ref, [[1, "one"]]}
+             ] = events
+
+      :ok = :gen_tcp.send(server, rest)
+      {conn, events} = stream_until(conn, {:done, ref}, [])
+      assert [{:rows, ^ref, [[2, ^text]]}, {:done, ^ref}] = events
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "resumes a fragmented header and nested values one byte at a time", %{
+      conn: conn,
+      ref: ref
+    } do
+      names = [String.duplicate("n", 130), "tag"]
+      types = ["Array(Nullable(String))", "UInt8"]
+      rows = [[["hello", nil, String.duplicate("字", 55)], 1], [[], 2]]
+
+      body =
+        IO.iodata_to_binary([
+          Ch.RowBinary.encode_names_and_types(names, types),
+          Ch.RowBinary.encode_rows(rows, types)
+        ])
+
+      {conn, events} = feed(conn, [response_headers(byte_size(body)) | :binary.bin_to_list(body)])
+
+      assert [
+               {:status, ^ref, 200},
+               {:headers, ^ref, _},
+               {:columns, ^ref, ^names, ^types},
+               {:rows, ^ref, [one]},
+               {:rows, ^ref, [two]},
+               {:done, ^ref}
+             ] = events
+
+      assert [one, two] == rows
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "handles empty results and keeps pipelined requests separate", %{conn: conn, ref: ref} do
+      header = IO.iodata_to_binary(Ch.RowBinary.encode_names_and_types(["n"], ["UInt8"]))
+      request = HTTP.encode_request("SELECT 42")
+      {:ok, conn, raw} = HTTP.request(conn, request, decode: false)
+      {:ok, conn, decoded} = HTTP.request(conn, request)
+      data = header <> <<42>>
+
+      {conn, events} =
+        feed(conn, [
+          [
+            response_headers(byte_size(header)),
+            header,
+            response_headers(byte_size(data)),
+            data,
+            response_headers(byte_size(data)),
+            data
+          ]
+        ])
+
+      assert [
+               {:status, ^ref, 200},
+               {:headers, ^ref, _},
+               {:columns, ^ref, ["n"], ["UInt8"]},
+               {:done, ^ref},
+               {:status, ^raw, 200},
+               {:headers, ^raw, _},
+               {:data, ^raw, ^data},
+               {:done, ^raw},
+               {:status, ^decoded, 200},
+               {:headers, ^decoded, _},
+               {:columns, ^decoded, ["n"], ["UInt8"]},
+               {:rows, ^decoded, [[42]]},
+               {:done, ^decoded}
+             ] = events
+
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "reports a truncated header or row instead of successful completion", %{
+      conn: conn,
+      ref: first
+    } do
+      header =
+        IO.iodata_to_binary(Ch.RowBinary.encode_names_and_types(["n", "s"], ["UInt8", "String"]))
+
+      {:ok, conn, second} = HTTP.request(conn, HTTP.encode_request("SELECT 1"))
+
+      {conn, events} =
+        feed(conn, [
+          [response_headers(2), <<1, 3>>, response_headers(byte_size(header) + 1), header, <<1>>]
+        ])
+
+      assert [
+               {:status, ^first, 200},
+               {:headers, ^first, _},
+               {:error, ^first, %ArgumentError{}},
+               {:status, ^second, 200},
+               {:headers, ^second, _},
+               {:columns, ^second, _, _},
+               {:error, ^second, %ArgumentError{}}
+             ] = events
+
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "reports a ClickHouse error with trailers", %{conn: conn, ref: ref} do
+      {conn, events} =
+        feed(conn, [
+          "HTTP/1.1 400 Bad Request\r\nX-ClickHouse-Exception-Code: 62\r\nTransfer-Encoding: chunked\r\nTrailer: X-ClickHouse-Query-Id\r\n\r\n3\r\nbad\r\n",
+          "0\r\nX-ClickHouse-Query-Id: q1\r\n\r\n"
+        ])
+
+      assert [
+               {:status, ^ref, 400},
+               {:headers, ^ref, _},
+               {:headers, ^ref, _},
+               {:error, ^ref, %Ch.Error{message: "bad", code: 62, status: 400} = error}
+             ] = events
+
+      assert Ch.Error.query_id(error) == "q1"
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "finishes a bodyless response even when compression is advertised", %{
+      conn: conn,
+      ref: ref
+    } do
+      {conn, events} = feed(conn, [response_headers(0, "Content-Encoding: gzip\r\n")])
+      assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:done, ^ref}] = events
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "emits one error for an impossible schema and drains the remaining bytes", %{
+      conn: conn,
+      ref: ref
+    } do
+      {conn, events} = feed(conn, [response_headers(3), <<0, 1>>, <<2>>])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:error, ^ref, %ArgumentError{}}] =
+               events
+
+      assert Mint.HTTP.open_request_count(conn) == 0
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "reports incomplete headers even at an exact field boundary", %{conn: conn, ref: ref} do
+      {conn, events} = feed(conn, [response_headers(3), <<1, 1, ?n>>])
+
+      assert [{:status, ^ref, 200}, {:headers, ^ref, _}, {:error, ^ref, %ArgumentError{}}] =
+               events
+
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
+    test "decompresses RowBinary before parsing", %{conn: conn, ref: ref} do
+      data = :zlib.gzip([Ch.RowBinary.encode_names_and_types(["n"], ["UInt8"]), <<42>>])
+
+      {conn, events} =
+        feed(conn, [
+          response_headers(byte_size(data), "Content-Encoding: gzip\r\n")
+          | :binary.bin_to_list(data)
+        ])
+
+      assert [
+               {:status, ^ref, 200},
+               {:headers, ^ref, _},
+               {:columns, ^ref, ["n"], ["UInt8"]},
+               {:rows, ^ref, [[42]]},
+               {:done, ^ref}
+             ] = events
+
+      assert {:ok, _} = Mint.HTTP.close(conn)
+    end
+
     test "returns the connection and events on transport failure", %{conn: conn, server: server} do
       :ok = :gen_tcp.close(server)
       assert_receive {:tcp_closed, _} = message, 1_000
@@ -102,6 +303,24 @@ defmodule Ch.HTTPTest do
 
       refute Mint.HTTP.open?(conn)
     end
+  end
+
+  defp response_headers(size, extra \\ "") do
+    "HTTP/1.1 200 OK\r\nX-ClickHouse-Format: RowBinaryWithNamesAndTypes\r\n#{extra}Content-Length: #{size}\r\n\r\n"
+  end
+
+  # Control the exact socket message boundaries without relying on TCP packet sizes.
+  defp feed(conn, chunks) do
+    socket = Mint.HTTP.get_socket(conn)
+
+    {events, conn} =
+      Enum.flat_map_reduce(chunks, conn, fn chunk, conn ->
+        message = {:tcp, socket, IO.iodata_to_binary([chunk])}
+        assert {:ok, conn, events} = HTTP.stream(conn, message)
+        {events, conn}
+      end)
+
+    {conn, events}
   end
 
   defp stream_until(conn, target, acc) do
