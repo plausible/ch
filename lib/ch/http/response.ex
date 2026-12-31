@@ -6,31 +6,17 @@ defmodule Ch.HTTP.Response do
 
   # Only requests started by Ch.HTTP participate. Other requests can share
   # the same Mint connection without having their events rewritten.
-  def register(conn, ref, decode?) do
-    responses = Mint.HTTP.get_private(conn, __MODULE__, %{})
-    Mint.HTTP.put_private(conn, __MODULE__, Map.put(responses, ref, {:waiting, decode?}))
+  def register(responses, ref, decode?) do
+    Map.put(responses, ref, {:waiting, decode?})
   end
 
-  def stream(conn, events) do
-    responses = Mint.HTTP.get_private(conn, __MODULE__, %{})
-    {events, responses} = Enum.flat_map_reduce(events, responses, &handle/2)
-
-    conn =
-      if map_size(responses) == 0 do
-        Mint.HTTP.delete_private(conn, __MODULE__)
-      else
-        Mint.HTTP.put_private(conn, __MODULE__, responses)
-      end
-
-    {conn, events}
+  def stream(responses, events) do
+    Enum.flat_map_reduce(events, responses, &handle/2)
   end
 
-  def close(conn) do
-    Enum.each(Mint.HTTP.get_private(conn, __MODULE__, %{}), fn {_, state} ->
-      close_decoder(state)
-    end)
-
-    Mint.HTTP.delete_private(conn, __MODULE__)
+  def close(responses) do
+    Enum.each(responses, fn {_, state} -> close_decoder(state) end)
+    %{}
   end
 
   defp handle(event, responses) do
