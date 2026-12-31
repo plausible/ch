@@ -113,7 +113,7 @@ defmodule Ch.HTTPHelpersTest do
 
       assert {:columns, ref, ["n"], ["UInt16"]} in events
       assert Map.keys(client.responses) == [ref]
-      assert Mint.HTTP.get_private(client.conn, Ch.HTTP.Response) == nil
+      assert Mint.HTTP.get_private(client.conn, HTTP) == nil
 
       assert {:error, client, %Mint.HTTPError{}} =
                HTTP.request(client, {"POST", "/invalid path", [], ""})
@@ -339,13 +339,22 @@ defmodule Ch.HTTPHelpersTest do
       assert {:ok, _} = HTTP.close(client)
     end
 
-    test "decompresses RowBinary before parsing", %{client: client, ref: ref} do
+    test "decodes gzip one byte at a time", %{client: client, ref: ref} do
+      body = [Ch.RowBinary.encode_names_and_types(["n"], ["UInt8"]), <<42>>]
+      assert_bytewise_stream(client, ref, "gzip", :zlib.gzip(body))
+    end
+
+    test "reports a truncated gzip trailer after the last complete row", %{
+      client: client,
+      ref: ref
+    } do
       data = :zlib.gzip([Ch.RowBinary.encode_names_and_types(["n"], ["UInt8"]), <<42>>])
+      truncated = binary_part(data, 0, byte_size(data) - 1)
 
       {client, events} =
         feed(client, [
-          response_headers(byte_size(data), "Content-Encoding: gzip\r\n")
-          | :binary.bin_to_list(data)
+          response_headers(byte_size(truncated), "Content-Encoding: gzip\r\n"),
+          truncated
         ])
 
       assert [
@@ -353,10 +362,38 @@ defmodule Ch.HTTPHelpersTest do
                {:headers, ^ref, _},
                {:columns, ^ref, ["n"], ["UInt8"]},
                {:rows, ^ref, [[42]]},
-               {:done, ^ref}
+               {:error, ^ref, %ErlangError{original: :data_error}}
              ] = events
 
+      assert client.responses == %{}
       assert {:ok, _} = HTTP.close(client)
+    end
+
+    if Code.ensure_loaded?(:zstd) do
+      test "decodes Zstd one byte at a time", %{client: client, ref: ref} do
+        body = [Ch.RowBinary.encode_names_and_types(["n"], ["UInt8"]), <<42>>]
+        assert_bytewise_stream(client, ref, "zstd", IO.iodata_to_binary(:zstd.compress(body)))
+      end
+
+      test "drains a large Zstd row from one socket message", %{client: client, ref: ref} do
+        value = String.duplicate("abc", 200_000)
+        header = Ch.RowBinary.encode_names_and_types(["s"], ["String"])
+        body = [header, Ch.RowBinary.encode_rows([[value]], ["String"])]
+        data = IO.iodata_to_binary(:zstd.compress(body))
+
+        {client, events} =
+          feed(client, [response_headers(byte_size(data), "Content-Encoding: zstd\r\n"), data])
+
+        assert [
+                 {:status, ^ref, 200},
+                 {:headers, ^ref, _},
+                 {:columns, ^ref, ["s"], ["String"]},
+                 {:rows, ^ref, [[^value]]},
+                 {:done, ^ref}
+               ] = events
+
+        assert {:ok, _} = HTTP.close(client)
+      end
     end
 
     test "releases the client decoders on transport failure", %{client: client, server: server} do
@@ -369,6 +406,24 @@ defmodule Ch.HTTPHelpersTest do
       assert client.responses == %{}
       refute Mint.HTTP.open?(client.conn)
     end
+  end
+
+  defp assert_bytewise_stream(client, ref, encoding, data) do
+    {client, events} =
+      feed(client, [
+        response_headers(byte_size(data), "Content-Encoding: #{encoding}\r\n")
+        | :binary.bin_to_list(data)
+      ])
+
+    assert [
+             {:status, ^ref, 200},
+             {:headers, ^ref, _},
+             {:columns, ^ref, ["n"], ["UInt8"]},
+             {:rows, ^ref, [[42]]},
+             {:done, ^ref}
+           ] = events
+
+    assert {:ok, _} = HTTP.close(client)
   end
 
   defp response_headers(size, extra \\ "") do
