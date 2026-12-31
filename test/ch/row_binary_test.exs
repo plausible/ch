@@ -576,6 +576,76 @@ defmodule Ch.RowBinaryTest do
     end
   end
 
+  describe "schemas whose rows take no bytes" do
+    import Ch.Test, only: [bounded: 1]
+
+    test "decode_rows/2 rejects data with no types" do
+      expected_message = """
+      cannot decode 1 bytes of RowBinary data with a schema whose rows take no bytes
+
+      Schema: []
+
+      Pass the types of the columns in the response, for example `types: ["UInt8"]`.
+      """
+
+      assert {:raised, %ArgumentError{message: ^expected_message}} =
+               bounded(fn -> decode_rows(<<1>>, []) end)
+    end
+
+    test "decode_rows/2 rejects data with only columns that read no bytes" do
+      for types <- [
+            ["Nothing"],
+            ["Tuple()"],
+            ["FixedString(0)"],
+            ["Nothing", "Tuple(Nothing, Tuple(), FixedString(0))"]
+          ] do
+        assert {:raised, %ArgumentError{message: message}} =
+                 bounded(fn -> decode_rows(<<1, 2>>, types) end)
+
+        assert message =~ "cannot decode 2 bytes of RowBinary data"
+      end
+    end
+
+    test "decode_rows/2 returns no rows for empty data" do
+      for types <- [[], ["Nothing"], ["Tuple()"], ["FixedString(0)"]] do
+        assert bounded(fn -> decode_rows(<<>>, types) end) == {:returned, []}
+      end
+    end
+
+    test "decode_rows/2 still decodes zero-width columns next to other columns" do
+      assert decode_rows(<<1, 2>>, ["Nothing", "UInt8"]) == [[nil, 1], [nil, 2]]
+      assert decode_rows(<<1, 2>>, ["Tuple()", "UInt8"]) == [[{}, 1], [{}, 2]]
+      assert decode_rows(<<1, 2>>, ["Tuple(Nothing, UInt8)"]) == [[{nil, 1}], [{nil, 2}]]
+      assert decode_rows(<<1, 2>>, ["FixedString(0)", "UInt8"]) == [["", 1], ["", 2]]
+    end
+
+    test "decode_rows/1 rejects data after a header without columns" do
+      assert {:raised, %ArgumentError{message: message}} =
+               bounded(fn -> decode_rows(<<0, 1>>) end)
+
+      assert message =~ "cannot decode 1 bytes of RowBinary data"
+    end
+
+    test "decode_rows_continue/3 rejects data with no types" do
+      assert {:raised, %ArgumentError{message: message}} =
+               bounded(fn -> decode_rows_continue(<<1>>, decoding_types([]), nil) end)
+
+      assert message =~ "cannot decode 1 bytes of RowBinary data"
+
+      for types <- [["Tuple()"], ["FixedString(0)"]] do
+        assert {:raised, %ArgumentError{}} =
+                 bounded(fn -> decode_rows_continue(<<1>>, decoding_types(types), nil) end)
+      end
+    end
+
+    test "decode_rows_continue/3 does not make up a row from an empty chunk" do
+      for types <- [[], ["Nothing"], ["Tuple()"], ["FixedString(0)"]] do
+        assert bounded(fn -> decode_rows_continue(<<>>, decoding_types(types), nil) end) ==
+                 {:returned, {[], <<>>, nil}}
+      end
+    end
+  end
+
   # TODO maybe use stream_data?
   describe "invalid arguments" do
     # https://github.com/plausible/ch/issues/166

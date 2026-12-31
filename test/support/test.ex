@@ -42,6 +42,40 @@ defmodule Ch.Test do
     )
   end
 
+  # Runs `fun` in a throwaway process that is killed on a timeout or a heap limit,
+  # so that code which never terminates fails a test instead of exhausting memory.
+  def bounded(fun, timeout \\ 1000) when is_function(fun, 0) do
+    parent = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Process.flag(:max_heap_size, %{size: 4_000_000, kill: true, error_logger: false})
+
+        result =
+          try do
+            {:returned, fun.()}
+          rescue
+            exception -> {:raised, exception}
+          end
+
+        send(parent, {:bounded, self(), result})
+      end)
+
+    receive do
+      {:bounded, ^pid, result} ->
+        Process.demonitor(ref, [:flush])
+        result
+
+      {:DOWN, ^ref, :process, ^pid, reason} ->
+        {:exit, reason}
+    after
+      timeout ->
+        Process.exit(pid, :kill)
+        Process.demonitor(ref, [:flush])
+        :timeout
+    end
+  end
+
   # TODO packet: :http?
   def intercept_packets(socket, buffer \\ <<>>) do
     receive do
