@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Breaking** — Replace DBConnection with a lazy NimblePool. Use `Ch.start_link(url: "http://localhost:8123")`. Connections open on the first request. Idle workers expire without a ping. DBConnection options, checkouts, transactions, `Ch.run`, `Ch.Query` and `Ch.Stream` are removed.
+- **Breaking** — Pass SQL parameters as a map. Replace `Ch.query!(pool, "SELECT {$0:UInt8}", [1])` with `Ch.query!(pool, "SELECT {$0:UInt8}", %{"$0" => 1})`. Multipart requests are removed.
+- **Breaking** — Supply complete request bodies. Replace `Ch.query!(pool, sql, rows, types: types)` with `Ch.query!(pool, [sql, ?\n, Ch.RowBinary.encode_rows(rows, types)])`. Encode any names-and-types header explicitly. Streamed reads and uploads are deferred.
+- **Breaking** — Remove command detection, the `:command` option and result field. Decoded results keep columns, types and rows. For raw responses, read `result.data` and use `Ch.RowBinary.decode_rows/2` for headerless RowBinary.
+- **Breaking** — Set `input_format_binary_read_json_as_string` and `output_format_binary_write_json_as_string` to 1 when using RowBinary JSON columns. Ch no longer probes the server version.
+- Decompress gzip and Zstd for decoded results and errors. Raw responses retain their original bytes.
 - Speed up RowBinary encoding for length prefixes that take 2 to 8 bytes. https://github.com/plausible/ch/pull/528
 - Mark the option validation helpers and `Ch.Error.query_id/1` as introduced in v0.10.0. Remove `Ch.common_option/0`. Use `Ch.start_option/0` or `Ch.query_option/0` in typespecs. https://github.com/plausible/ch/pull/501
 - Speed up RowBinary encoding for UInt64, Int64, Int128 and Int256. https://github.com/plausible/ch/pull/532

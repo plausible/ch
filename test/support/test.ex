@@ -3,43 +3,14 @@ defmodule Ch.Test do
 
   def database, do: Application.fetch_env!(:ch, :database)
 
-  # makes a query in a short lived process so that pool automatically exits once finished
-  def query(sql, params \\ [], opts \\ []) do
-    task =
-      Task.async(fn ->
-        {:ok, pid} = Ch.start_link(opts)
-        opts = Keyword.put_new_lazy(opts, :database, &database/0)
-        Ch.query!(pid, sql, params, opts)
-      end)
+  def query(sql, params \\ %{}, opts \\ []) do
+    {:ok, pool} = Ch.start_link()
 
-    Task.await(task)
-  end
-
-  # helper for ExUnit.Case :parameterize
-  def parameterize_query_options(ctx, options \\ []) do
-    if default_options = ctx[:query_options] do
-      Keyword.merge(default_options, options)
-    else
-      options
+    try do
+      Ch.query!(pool, sql, params, Keyword.put_new_lazy(opts, :database, &database/0))
+    after
+      Ch.stop(pool)
     end
-  end
-
-  def parameterize_query(ctx, sql, params \\ [], options \\ []) do
-    Ch.query(
-      ctx.conn,
-      sql,
-      params,
-      parameterize_query_options(ctx, options)
-    )
-  end
-
-  def parameterize_query!(ctx, sql, params \\ [], options \\ []) do
-    Ch.query!(
-      ctx.conn,
-      sql,
-      params,
-      parameterize_query_options(ctx, options)
-    )
   end
 
   # TODO packet: :http?

@@ -1,533 +1,151 @@
 defmodule Ch.Connection do
   @moduledoc false
-  use DBConnection
+  @behaviour NimblePool
   require Logger
-  alias Ch.{Error, Query, Result, RowBinary}
-  alias Mint.HTTP1, as: HTTP
+  alias Mint.HTTP1
+  alias Ch.HTTP
 
-  @user_agent "ch/" <> Mix.Project.config()[:version]
+  def start_link(opts) do
+    idle = Keyword.get(opts, :worker_idle_timeout, 5_000)
 
-  @typep conn :: HTTP.t()
-  @typep deadline :: integer | :infinity
+    config = %{
+      endpoint: endpoint(opts),
+      transport_opts: Keyword.get(opts, :transport_opts, []),
+      defaults: Keyword.take(opts, [:database, :username, :password, :settings])
+    }
 
-  @impl DBConnection
-  @spec connect([Ch.start_option()]) :: {:ok, conn} | {:error, Error.t() | Mint.Types.error()}
-  def connect(opts) do
-    scheme = String.to_existing_atom(opts[:scheme] || "http")
-    address = opts[:hostname] || "localhost"
-    port = opts[:port] || 8123
-    mint_opts = [mode: :passive] ++ Keyword.take(opts, [:hostname, :transport_opts])
+    NimblePool.start_link(
+      worker: {__MODULE__, config},
+      name: opts[:name],
+      pool_size: Keyword.get(opts, :pool_size, 20),
+      worker_idle_timeout: if(idle != :infinity, do: idle),
+      lazy: true
+    )
+  end
 
-    with {:ok, conn} <- HTTP.connect(scheme, address, port, mint_opts) do
-      conn =
-        conn
-        |> HTTP.put_private(:scheme, scheme)
-        |> HTTP.put_private(:timeout, opts[:timeout] || :timer.seconds(15))
-        |> maybe_put_private(:database, opts[:database])
-        |> maybe_put_private(:username, opts[:username])
-        |> maybe_put_private(:password, opts[:password])
-        |> maybe_put_private(:settings, opts[:settings])
+  defp endpoint(opts) do
+    uri = URI.parse(Keyword.get(opts, :url, "http://localhost:8123"))
 
-      handshake = Query.build("select 1, version()")
-      params = DBConnection.Query.encode(handshake, _params = [], _opts = [])
-
-      with {:ok, conn, responses} <- request_query(conn, params, [], receive_timeout(conn)) do
-        case DBConnection.Query.decode(handshake, responses, _opts = []) do
-          %Result{rows: [[1, version]]} ->
-            conn =
-              if parse_version(version) >= parse_version("24.10") do
-                settings =
-                  HTTP.get_private(conn, :settings, [])
-                  |> Keyword.put_new(:input_format_binary_read_json_as_string, 1)
-                  |> Keyword.put_new(:output_format_binary_write_json_as_string, 1)
-
-                HTTP.put_private(conn, :settings, settings)
-              else
-                conn
-              end
-
-            {:ok, conn}
-
-          result ->
-            {:ok, _conn} = HTTP.close(conn)
-            reason = Error.exception("unexpected result for '#{handshake}': #{inspect(result)}")
-            {:error, reason}
-        end
-      else
-        {tag, reason, conn} when tag in [:error, :disconnect] ->
-          {:ok, _conn} = HTTP.close(conn)
-          {:error, reason}
+    scheme =
+      case opts[:scheme] || uri.scheme do
+        "http" -> :http
+        "https" -> :https
       end
+
+    {scheme, opts[:hostname] || uri.host, opts[:port] || uri.port}
+  end
+
+  def query(pool, body, params, opts) do
+    timeout = Keyword.get(opts, :timeout, 30_000)
+    deadline = HTTP.to_deadline(timeout)
+
+    NimblePool.checkout!(
+      pool,
+      :request,
+      fn from, {conn, config} ->
+        {path, headers} = HTTP.prepare(params, opts, config.defaults)
+
+        with {:ok, conn} <- connect(conn, from, config, deadline),
+             :ok <- set_send_timeout(conn, config, deadline),
+             {:ok, conn, status, headers, data} <-
+               HTTP.request(conn, path, headers, body, deadline) do
+          conn = check_server(conn, headers)
+          {{:ok, status, headers, data}, conn}
+        else
+          {:error, _conn, reason} -> {{:error, reason}, :discard}
+          {:error, reason} -> {{:error, reason}, :discard}
+        end
+      end,
+      timeout
+    )
+  catch
+    :exit, {:timeout, {NimblePool, :checkout, [^pool]}} ->
+      {:error, Mint.TransportError.exception(reason: :timeout)}
+  end
+
+  # A failed probe can only replace an idle socket. Once request/5 starts,
+  # a lost response could mean an INSERT was committed, so never replay it.
+  defp connect(conn, from, config, deadline) when not is_nil(conn) do
+    case HTTP1.recv(conn, 0, 0) do
+      {:error, conn, %Mint.TransportError{reason: :timeout}, []} ->
+        {:ok, conn}
+
+      _ ->
+        HTTP1.close(conn)
+        connect(nil, from, config, deadline)
+    end
+  end
+
+  defp connect(nil, {owner, _} = from, config, deadline) do
+    {scheme, host, port} = config.endpoint
+    opts = config.transport_opts
+    timeout = min(HTTP.to_timeout(deadline), Keyword.get(opts, :timeout, :infinity))
+    opts = Keyword.put(opts, :timeout, timeout)
+
+    with {:ok, conn} <- HTTP1.connect(scheme, host, port, mode: :passive, transport_opts: opts) do
+      # Let the pool close the socket if the caller dies before checkin.
+      NimblePool.update(from, conn)
+      HTTP1.controlling_process(conn, owner)
     end
   catch
-    _kind, reason -> {:error, reason}
+    :exit, :badarg -> {:error, ArgumentError.exception("invalid connection options")}
   end
 
-  defp parse_version(version) do
-    version
-    |> String.split(".")
-    |> Enum.flat_map(fn segment ->
-      case Integer.parse(segment) do
-        {int, _rest} -> [int]
-        :error -> []
-      end
-    end)
-  end
+  # Mint sets send_timeout when connecting, but the next caller can have a
+  # shorter deadline. Apply the remaining budget on every checkout.
+  defp set_send_timeout(conn, config, deadline) do
+    {scheme, _, _} = config.endpoint
+    transport = if scheme == :https, do: :ssl, else: :inet
 
-  @impl DBConnection
-  @spec ping(conn) :: {:ok, conn} | {:disconnect, Mint.Types.error() | Error.t(), conn}
-  def ping(conn) do
-    headers = [{"user-agent", @user_agent}]
+    timeout =
+      min(HTTP.to_timeout(deadline), Keyword.get(config.transport_opts, :send_timeout, :infinity))
 
-    case request(conn, "GET", "/ping", headers, _body = "", receive_timeout(conn)) do
-      {:ok, conn, _response} -> {:ok, conn}
-      {:error, error, conn} -> {:disconnect, error, conn}
-      {:disconnect, _error, _conn} = disconnect -> disconnect
+    case transport.setopts(HTTP1.get_socket(conn), send_timeout: timeout) do
+      :ok -> :ok
+      {:error, reason} -> {:error, Mint.TransportError.exception(reason: reason)}
     end
   end
 
-  @impl DBConnection
-  @spec checkout(conn) :: {:ok, conn}
-  def checkout(conn), do: {:ok, conn}
-
-  # we "support" these four tx callbacks for Repo.checkout
-  # even though ClickHouse doesn't support txs
-
-  @impl DBConnection
-  def handle_begin(_opts, conn), do: {:ok, %{}, conn}
-  @impl DBConnection
-  def handle_commit(_opts, conn), do: {:ok, %{}, conn}
-  @impl DBConnection
-  def handle_rollback(_opts, conn), do: {:ok, %{}, conn}
-  @impl DBConnection
-  def handle_status(_opts, conn), do: {:idle, conn}
-
-  @impl DBConnection
-  def handle_prepare(_query, _opts, conn) do
-    {:error, Error.exception("prepared statements are not supported"), conn}
-  end
-
-  @impl DBConnection
-  def handle_close(_query, _opts, conn) do
-    {:error, Error.exception("prepared statements are not supported"), conn}
-  end
-
-  @impl DBConnection
-  def handle_declare(query, params, opts, conn) do
-    %Query{command: command, decode: decode} = query
-    {query_params, extra_headers, body} = params
-
-    path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
-
-    with {:ok, conn} <- ensure_connected(conn),
-         {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
-         {:ok, conn, columns, types, headers, reader} <- recv_declare(conn, decode) do
-      result = %Result{
-        command: command,
-        columns: columns,
-        types: types,
-        rows: [],
-        num_rows: 0,
-        headers: headers,
-        data: []
-      }
-
-      {:ok, query, result, {conn, reader}}
-    else
-      {:error, _reason, _conn} = client_error -> client_error
-      {:disconnect, _reason, _conn} = disconnect -> disconnect
-      {:disconnect_and_retry, reason, conn} -> {:disconnect, reason, conn}
-    end
-  end
-
-  defp recv_declare(conn, decode) do
-    acc = %{decode: decode, step: :status, buffer: [], headers: []}
-    recv_declare_continue(conn, acc)
-  end
-
-  defp recv_declare_continue(conn, acc) do
-    case HTTP.recv(conn, 0, :infinity) do
-      {:ok, conn, responses} ->
-        case handle_recv_declare(responses, acc) do
-          {:ok, columns, types, headers, reader} ->
-            {:ok, conn, columns, types, headers, reader}
-
-          {:more, acc} ->
-            recv_declare_continue(conn, acc)
-
-          :error ->
-            with {:ok, conn, [status, headers | data]} <- recv_all(conn, :infinity, responses) do
-              {:error, Error.new(status, headers, data), conn}
-            end
-        end
-
-      {:error, conn, error, _responses} ->
-        {:disconnect, error, conn}
-    end
-  end
-
-  defp handle_recv_declare([{:status, _ref, status} | responses], %{step: :status} = acc) do
-    case status do
-      200 -> handle_recv_declare(responses, %{acc | step: :headers})
-      _other -> :error
-    end
-  end
-
-  defp handle_recv_declare([{:headers, _ref, headers} | responses], %{step: :headers} = acc) do
-    with %{decode: true} <- acc,
-         "RowBinaryWithNamesAndTypes" <- get_header(headers, "x-clickhouse-format") do
-      handle_recv_declare(responses, %{acc | headers: headers, step: :columns})
-    else
-      _ ->
-        reader = %{decode: false, responses: responses}
-        {:ok, _columns = nil, _types = nil, headers, reader}
-    end
-  end
-
-  defp handle_recv_declare([{:data, _ref, data} | responses], %{step: :columns} = acc) do
-    buffer = maybe_concat_buffer(acc.buffer, data)
-
-    case RowBinary.decode_header(buffer) do
-      {:ok, names, types, buffer} ->
-        reader = %{
-          buffer: buffer,
-          types: RowBinary.decoding_types(types),
-          state: nil,
-          responses: responses
-        }
-
-        {:ok, names, types, acc.headers, reader}
-
-      :more ->
-        handle_recv_declare(responses, %{acc | buffer: buffer})
-    end
-  end
-
-  defp handle_recv_declare([], acc), do: {:more, acc}
-
-  @compile inline: [maybe_concat_buffer: 2]
-  defp maybe_concat_buffer("", data), do: data
-  defp maybe_concat_buffer(buffer, data) when is_binary(buffer), do: buffer <> data
-  defp maybe_concat_buffer([], data), do: data
-
-  @impl DBConnection
-  def handle_fetch(_query, %Result{} = result, _opts, {conn, reader}) do
-    fetch(result, conn, reader)
-  end
-
-  defp fetch(result, conn, %{responses: []} = reader) do
-    case HTTP.recv(conn, 0, :infinity) do
-      {:ok, conn, responses} -> fetch(result, conn, %{reader | responses: responses})
-      {:error, conn, reason, _responses} -> {:disconnect, reason, conn}
-    end
-  end
-
-  defp fetch(%Result{} = result, conn, reader) do
-    case reader do
-      %{decode: false, responses: responses} ->
-        case responses do
-          [{:data, _ref, data} | responses] ->
-            result = %Result{result | data: data}
-            reader = %{reader | responses: responses}
-            {:cont, result, {conn, reader}}
-
-          [{:done, _ref}] ->
-            reader = %{reader | responses: []}
-            {:halt, result, {conn, reader}}
-        end
-
-      %{buffer: buffer, types: types, state: state, responses: responses} ->
-        case responses do
-          [{:data, _ref, data} | responses] ->
-            buffer = maybe_concat_buffer(buffer, data)
-            {rows, buffer, state} = RowBinary.decode_rows_continue(buffer, types, state)
-            result = %Result{result | data: data, rows: rows, num_rows: length(rows)}
-            reader = %{reader | buffer: buffer, state: state, responses: responses}
-            {:cont, result, {conn, reader}}
-
-          [{:done, _ref}] ->
-            reader = %{reader | responses: []}
-            {:halt, result, {conn, reader}}
-        end
-    end
-  end
-
-  @impl DBConnection
-  def handle_deallocate(_query, %Result{} = result, _opts, {conn, _reader}) do
-    case HTTP.open_request_count(conn) do
-      0 ->
-        {:ok, %{result | data: []}, conn}
-
-      1 ->
-        error =
-          Error.exception("stopping stream before receiving full response by closing connection")
-
-        {:disconnect, error, conn}
-    end
-  end
-
-  @impl DBConnection
-  def handle_execute(query, {:stream, ref, _body} = params, opts, conn)
-      when is_reference(ref) do
-    execute(query, params, opts, conn)
-  end
-
-  def handle_execute(query, params, opts, conn) do
-    with {:ok, conn} <- ensure_connected(conn) do
-      execute(query, params, opts, conn)
-    end
-  end
-
-  defp ensure_connected(conn) do
-    if HTTP.open?(conn) do
-      # Mint 1.11 keeps a healthy connection open when this nonblocking probe times out.
-      # Mint PR: https://github.com/elixir-mint/mint/pull/486
-      # Ch discussion: https://github.com/plausible/ch/pull/304
-      case HTTP.recv(conn, 0, 0) do
-        {:error, conn, %Mint.TransportError{reason: :timeout}, []} ->
-          {:ok, conn}
-
-        {:error, conn, reason, _responses} ->
-          {:disconnect_and_retry, reason, conn}
-
-        {:ok, conn, _responses} ->
-          reason = Error.exception("unexpected HTTP response before sending a request")
-          {:disconnect_and_retry, reason, conn}
-      end
-    else
-      reason = Mint.HTTPError.exception(reason: :closed, module: HTTP)
-      {:disconnect_and_retry, reason, conn}
-    end
-  end
-
-  defp execute(%Query{} = query, {:stream, params}, opts, conn) do
-    {query_params, extra_headers, body} = params
-
-    path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
-
-    with {:ok, conn, ref} <- send_request(conn, "POST", path, headers, :stream) do
-      case HTTP.stream_request_body(conn, ref, body) do
-        {:ok, conn} -> {:ok, query, ref, conn}
-        {:error, conn, reason} -> {:disconnect, reason, conn}
-      end
-    end
-  end
-
-  defp execute(%Query{}, {:stream, ref, :abort}, _opts, conn) do
-    # If the stream was given a pool, cleanup can check out a different socket.
-    # An empty chunk lets Mint verify the request ref before we disconnect.
-    case HTTP.stream_request_body(conn, ref, []) do
-      {:ok, conn} ->
-        error =
-          DBConnection.ConnectionError.exception(
-            message: "streamed insert was aborted",
-            severity: :debug
-          )
-
-        {:disconnect, error, conn}
-
-      {:error, conn, reason} ->
-        {:error, reason, conn}
-    end
-  end
-
-  defp execute(%Query{} = query, {:stream, ref, body}, _opts, conn) do
-    case HTTP.stream_request_body(conn, ref, body) do
-      {:ok, conn} ->
-        case body do
-          :eof ->
-            with {:ok, conn, responses} <- receive_full_response(conn, :infinity) do
-              {:ok, query, responses, conn}
-            end
-
-          _other ->
-            {:ok, query, ref, conn}
-        end
-
-      {:error, conn, reason} ->
-        {:disconnect, reason, conn}
-    end
-  end
-
-  defp execute(query, params, opts, conn) do
-    with {:ok, conn, responses} <- request_query(conn, params, opts, :infinity) do
-      {:ok, query, responses, conn}
-    end
-  end
-
-  @impl DBConnection
-  def disconnect(error, {conn, _reader}) do
-    disconnect(error, conn)
-  end
-
-  def disconnect(error, conn) do
-    if match?(%DBConnection.ConnectionError{}, error) and
-         HTTP.get_private(conn, :scheme) == :https do
-      # A graceful TLS close can wait for the peer and leave the caller blocked in recv.
-      _ = :ssl.shutdown(HTTP.get_socket(conn), :read_write)
-    end
-
-    {:ok = ok, _conn} = HTTP.close(conn)
-    ok
-  end
-
-  @typep response :: Mint.Types.status() | Mint.Types.headers() | binary
-
-  defp request_query(conn, {query_params, extra_headers, body}, opts, timeout) do
-    path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
-    request(conn, "POST", path, headers, body, timeout)
-  end
-
-  @spec request(conn, binary, binary, Mint.Types.headers(), iodata, timeout) ::
-          {:ok, conn, [response]}
-          | {:error, Error.t(), conn}
-          | {:disconnect, Mint.Types.error(), conn}
-  defp request(conn, method, path, headers, body, timeout) do
-    with {:ok, conn, _ref} <- send_request(conn, method, path, headers, body) do
-      receive_full_response(conn, timeout)
-    end
-  end
-
-  # stacktrace is a bit cleaner with this function inlined
-  @compile inline: [send_request: 5]
-  defp send_request(conn, method, path, headers, body) do
-    case HTTP.request(conn, method, path, headers, body) do
-      {:ok, _conn, _ref} = ok -> ok
-      {:error, conn, reason} -> {:disconnect, reason, conn}
-    end
-  end
-
-  @spec receive_full_response(conn, timeout) ::
-          {:ok, conn, [response]}
-          | {:error, Error.t(), conn}
-          | {:disconnect, Mint.Types.error(), conn}
-  defp receive_full_response(conn, timeout) do
-    deadline =
-      case timeout do
-        :infinity -> :infinity
-        timeout -> System.monotonic_time(:millisecond) + timeout
-      end
-
-    with {:ok, conn, responses} <- recv_all(conn, deadline, []) do
-      case responses do
-        [200, headers | _rest] ->
-          conn = ensure_same_server(conn, headers)
-          {:ok, conn, responses}
-
-        [status, headers | data] ->
-          {:error, Error.new(status, headers, data), conn}
-      end
-    end
-  end
-
-  @spec recv_all(conn, deadline, [Mint.Types.response()]) ::
-          {:ok, conn, [response]} | {:disconnect, Mint.Types.error(), conn}
-  defp recv_all(conn, deadline, responses) do
-    recv_all(conn, deadline, responses, nil, [], [])
-  end
-
-  defp recv_all(conn, deadline, [{:status, _ref, status} | rest], _status, _headers, _data) do
-    recv_all(conn, deadline, rest, status, [], [])
-  end
-
-  defp recv_all(conn, deadline, [{:headers, _ref, headers} | rest], status, acc_headers, data) do
-    recv_all(conn, deadline, rest, status, acc_headers ++ headers, data)
-  end
-
-  defp recv_all(conn, deadline, [{:data, _ref, chunk} | rest], status, headers, data) do
-    recv_all(conn, deadline, rest, status, headers, [chunk | data])
-  end
-
-  defp recv_all(conn, _deadline, [{:done, _ref}], status, headers, data) do
-    {:ok, conn, [status, headers | :lists.reverse(data)]}
-  end
-
-  defp recv_all(conn, deadline, [], status, headers, data) do
-    case HTTP.recv(conn, 0, remaining_timeout(deadline)) do
-      {:ok, conn, responses} ->
-        recv_all(conn, deadline, responses, status, headers, data)
-
-      {:error, conn, reason, _responses} ->
-        {:disconnect, reason, conn}
-    end
-  end
-
-  @spec remaining_timeout(deadline) :: timeout
-  defp remaining_timeout(:infinity), do: :infinity
-  defp remaining_timeout(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
-
-  defp maybe_put_private(conn, _k, nil), do: conn
-  defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)
-
-  defp receive_timeout(conn), do: HTTP.get_private(conn, :timeout)
-
-  defp settings(conn, opts) do
-    default_settings = HTTP.get_private(conn, :settings, [])
-    opts_settings = Keyword.get(opts, :settings, [])
-    Keyword.merge(default_settings, opts_settings)
-  end
-
-  defp headers(conn, extra_headers, opts) do
-    extra_headers
-    |> Enum.map(fn {name, value} -> {String.downcase(name), value} end)
-    |> maybe_put_new_header("x-clickhouse-user", get_opts_or_private(conn, opts, :username))
-    |> maybe_put_new_header("x-clickhouse-key", get_opts_or_private(conn, opts, :password))
-    |> maybe_put_new_header("x-clickhouse-database", get_opts_or_private(conn, opts, :database))
-    |> maybe_put_new_header("user-agent", @user_agent)
-  end
-
-  defp get_opts_or_private(conn, opts, key) do
-    Keyword.get(opts, key) || HTTP.get_private(conn, key)
-  end
-
-  defp maybe_put_new_header(headers, _name, _no_value = nil), do: headers
-
-  defp maybe_put_new_header(headers, name, value) do
-    if List.keymember?(headers, name, 0) do
-      headers
-    else
-      [{name, value} | headers]
-    end
-  end
-
-  defp get_header(headers, key) do
-    case List.keyfind(headers, key, 0) do
-      {_, value} -> value
-      nil = not_found -> not_found
-    end
-  end
-
-  defp path(conn, query_params, opts) do
-    settings = settings(conn, opts)
-    "/?" <> URI.encode_query(settings ++ query_params)
-  end
-
-  @server_display_name_key :server_display_name
-
-  @spec ensure_same_server(conn, Mint.Types.headers()) :: conn
-  defp ensure_same_server(conn, headers) do
-    expected_name = HTTP.get_private(conn, @server_display_name_key)
-    actual_name = get_header(headers, "x-clickhouse-server-display-name")
-
-    cond do
-      expected_name && actual_name ->
-        unless actual_name == expected_name do
+  defp check_server(conn, headers) do
+    actual = :proplists.get_value("x-clickhouse-server-display-name", headers, nil)
+
+    case HTTP1.get_private(conn, :server_display_name) do
+      nil ->
+        HTTP1.put_private(conn, :server_display_name, actual)
+
+      expected ->
+        if actual && actual != expected do
           Logger.warning(
-            "Server mismatch detected. Expected #{inspect(expected_name)} but got #{inspect(actual_name)}!" <>
-              " Connection pooling might be unstable."
+            "Server mismatch detected. Expected #{inspect(expected)} but got #{inspect(actual)}!"
           )
         end
 
         conn
-
-      actual_name ->
-        HTTP.put_private(conn, @server_display_name_key, actual_name)
-
-      true ->
-        conn
     end
+  end
+
+  @impl NimblePool
+  def init_worker(config), do: {:ok, nil, config}
+
+  @impl NimblePool
+  def handle_checkout(:request, _from, conn, config), do: {:ok, {conn, config}, conn, config}
+
+  @impl NimblePool
+  def handle_update(conn, _previous, config), do: {:ok, conn, config}
+
+  @impl NimblePool
+  def handle_checkin(:discard, _from, _previous, config), do: {:remove, :discard, config}
+
+  def handle_checkin(conn, _from, _previous, config) do
+    if HTTP1.open?(conn), do: {:ok, conn, config}, else: {:remove, :closed, config}
+  end
+
+  @impl NimblePool
+  def handle_ping(_conn, _config), do: {:remove, :idle}
+
+  @impl NimblePool
+  def terminate_worker(_reason, conn, config) do
+    if conn, do: HTTP1.close(conn)
+    {:ok, config}
   end
 end

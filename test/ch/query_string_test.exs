@@ -1,11 +1,5 @@
 defmodule Ch.QueryStringTest do
-  use ExUnit.Case,
-    async: true,
-    parameterize: [%{query_options: []}, %{query_options: [multipart: true]}]
-
-  setup ctx do
-    {:ok, query_options: ctx[:query_options] || []}
-  end
+  use ExUnit.Case, async: true
 
   setup do
     {:ok, conn: start_supervised!(Ch)}
@@ -14,27 +8,25 @@ defmodule Ch.QueryStringTest do
   # For more info see
   # https://clickhouse.com/docs/en/interfaces/http#tabs-in-url-parameters
   # "escaped" format is the same as https://clickhouse.com/docs/en/interfaces/formats#tabseparated-data-formatting
-  test "binaries are escaped properly", %{conn: conn, query_options: query_options} do
+  test "binaries are escaped properly", %{conn: conn} do
     for s <- ["\t", "\n", "\\", "'", "\b", "\f", "\r", "\0"] do
-      assert Ch.query!(conn, "select {s:String}", %{"s" => s}, query_options).rows == [[s]]
+      assert Ch.query!(conn, "select {s:String}", %{"s" => s}).rows == [[s]]
     end
 
     # example from https://clickhouse.com/docs/en/interfaces/http#tabs-in-url-parameters
-    assert Ch.query!(conn, "select splitByChar('\t', 'abc\t123')", [], query_options).rows ==
+    assert Ch.query!(conn, "select splitByChar('\t', 'abc\t123')").rows ==
              [[["abc", "123"]]]
 
     assert Ch.query!(
              conn,
              "select splitByChar('\t', {arg1:String})",
-             %{"arg1" => "abc\t123"},
-             query_options
+             %{"arg1" => "abc\t123"}
            ).rows ==
              [[["abc", "123"]]]
   end
 
   test "numeric DateTime parameters retain their instant across ClickHouse timezones", %{
-    conn: conn,
-    query_options: query_options
+    conn: conn
   } do
     datetimes = [
       ~U[1969-12-31 23:59:58.500000Z],
@@ -55,8 +47,7 @@ defmodule Ch.QueryStringTest do
       assert Ch.query!(
                conn,
                "select toUnixTimestamp64Micro({datetime:DateTime64(6, 'Europe/Moscow')})",
-               %{"datetime" => datetime},
-               query_options
+               %{"datetime" => datetime}
              ).rows == [[expected]]
     end
 
@@ -71,16 +62,14 @@ defmodule Ch.QueryStringTest do
                {datetimes:Array(DateTime64(6, 'UTC'))}
              )
              """,
-             %{"datetimes" => array_datetimes},
-             query_options
+             %{"datetimes" => array_datetimes}
            ).rows == [[expected_datetimes]]
   end
 
   # ClickHouse currently drops the sign for fractional Unix timestamps between -1 and 0:
   # https://github.com/ClickHouse/ClickHouse/issues/96745
   test "ClickHouse treats encoded negative fractional timestamps above -1 as positive", %{
-    conn: conn,
-    query_options: query_options
+    conn: conn
   } do
     cases = [
       {~U[1969-12-31 23:59:59.999999Z], 1},
@@ -92,8 +81,7 @@ defmodule Ch.QueryStringTest do
       assert Ch.query!(
                conn,
                "select toUnixTimestamp64Micro({datetime:DateTime64(6, 'UTC')})",
-               %{"datetime" => datetime},
-               query_options
+               %{"datetime" => datetime}
              ).rows == [[parsed_unix]]
     end
 
@@ -108,8 +96,7 @@ defmodule Ch.QueryStringTest do
                {datetimes:Array(DateTime64(6, 'UTC'))}
              )
              """,
-             %{"datetimes" => datetimes},
-             query_options
+             %{"datetimes" => datetimes}
            ).rows == [[parsed_unix]]
   end
 end

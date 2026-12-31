@@ -3,316 +3,117 @@
 [![Documentation badge](https://img.shields.io/badge/Documentation-ff69b4)](https://hexdocs.pm/ch)
 [![Hex.pm badge](https://img.shields.io/badge/Package%20on%20hex.pm-informational)](https://hex.pm/packages/ch)
 
-Ch is an Elixir HTTP client for [ClickHouse](https://clickhouse.com). It reads and
-writes RowBinary, supports native query parameters, and lets you override
-ClickHouse settings for a single query.
+Ch is an Elixir HTTP client for [ClickHouse](https://clickhouse.com).
+It sends SQL and pre-encoded data as one HTTP request and buffers the response.
 
-Ch also powers the [Ecto ClickHouse adapter](https://github.com/plausible/ecto_ch).
+This development branch uses NimblePool. Applications that depend on
+DBConnection, including the current Ecto ClickHouse adapter, should stay on
+the released API. Ch's Ecto type conversions remain available.
 
-## Installation
+## Start a pool
 
-Add `:ch` to your Mix dependencies.
+The pool opens connections on demand. It uses `http://localhost:8123` by default.
 
 ```elixir
-defp deps do
-  [
-    {:ch, "~> 0.10.0"}
-  ]
-end
+{:ok, pool} = Ch.start_link(url: "http://localhost:8123", database: "default")
 ```
 
-## Usage
+Use `{Ch, name: MyPool, url: url}` under a supervisor. Supply credentials
+through `:username` and `:password`. Keep credentials out of the URL.
+You can override the database, credentials and settings for one request.
+Explicit HTTP headers take precedence, regardless of case.
 
-### Start a connection pool
+## Query ClickHouse
 
-This example starts a pool with the usual local settings. For more pool options,
-see [DBConnection](https://github.com/elixir-ecto/db_connection).
+Pass a map of named SQL parameters. For a numbered placeholder such as
+`{$0:UInt64}`, use `%{"$0" => 3}`. Parameters travel in the URL and count
+towards proxy URL limits.
 
 ```elixir
-defaults = [
-  scheme: "http",
-  hostname: "localhost",
-  port: 8123,
-  database: "default",
-  settings: [],
-  pool_size: 1,
-  timeout: to_timeout(second: 15)
+{:ok, %Ch.Result{columns: ["number"], types: ["UInt64"], rows: [[0], [1], [2]]}} =
+  Ch.query(pool, "SELECT number FROM numbers({limit:UInt64})", %{"limit" => 3})
+```
+
+Ch requests and decodes `RowBinaryWithNamesAndTypes` by default. To get the
+original bytes, pass `decode: false` or request another format. Ch keeps raw
+responses in `data` as iodata, including any compression.
+
+```elixir
+%Ch.Result{data: data} = Ch.query!(pool, "SELECT 42", %{}, format: "CSV")
+"42\n" = IO.iodata_to_binary(data)
+```
+
+Use `Ch.query!/4` to raise on failure. For HTTP errors, `Ch.Error` includes
+the status, headers and optional ClickHouse error code. Use
+`Ch.Error.query_id/1` to find the request in ClickHouse logs.
+
+The default timeout is 30 seconds. Pool checkout, connecting and reading the
+response share one time budget. Ch replaces stale sockets before sending.
+If a response is lost, the server may already have committed an insert.
+Ch never retries a request once sending starts.
+
+Use `Ch.validate_start_options/1` and `Ch.validate_query_options/1` to check
+options explicitly. For mixed configuration, select the relevant keys with
+`Ch.start_option_keys/0` or `Ch.query_option_keys/0`.
+
+## Insert data
+
+Pass the complete body as iodata. Include a newline between SQL and data.
+Ch sends the bytes you supply without parsing SQL or adding a separator.
+
+```elixir
+Ch.query!(pool, "CREATE TABLE events (id UInt64, name String) ENGINE Memory")
+
+sql = "INSERT INTO events FORMAT RowBinary"
+rows = [[1, "Ada"], [2, "Lin"]]
+types = ["UInt64", "String"]
+encoded = Ch.RowBinary.encode_rows(rows, types)
+Ch.query!(pool, [sql, ?\n, encoded])
+
+header = Ch.RowBinary.encode_names_and_types(["id", "name"], types)
+Ch.query!(pool, ["INSERT INTO events FORMAT RowBinaryWithNamesAndTypes\n", header, encoded])
+
+Ch.query!(pool, ["INSERT INTO events FORMAT CSV\n", "3,Grace\n"])
+```
+
+Supply the full body up front. Lazy uploads and streamed reads are deferred.
+For large inputs, keep each request within the memory available to the caller.
+
+### JSON columns
+
+The pool skips the version handshake. When using JSON columns on ClickHouse
+24.10 or later, set the binary JSON format explicitly on the pool or query.
+
+```elixir
+settings = [
+  input_format_binary_read_json_as_string: 1,
+  output_format_binary_write_json_as_string: 1
 ]
 
-{:ok, pid} = Ch.start_link(defaults)
+{:ok, pool} = Ch.start_link(settings: settings)
+Ch.query!(pool, "CREATE TABLE docs (payload JSON) ENGINE Memory")
+data = Ch.RowBinary.encode_rows([[%{"name" => "Ada"}]], [:json])
+Ch.query!(pool, ["INSERT INTO docs FORMAT RowBinary\n", data])
+%Ch.Result{rows: [[%{"name" => "Ada"}]]} = Ch.query!(pool, "SELECT payload FROM docs")
 ```
 
-> The official Docker images restrict network access for the `default` user
-> starting with ClickHouse 25.1.3.23. See the [Docker image change](https://github.com/ClickHouse/ClickHouse/pull/75259).
+For a `RowBinaryWithNamesAndTypes` insert, use the exact type name from
+`DESCRIBE TABLE` when the JSON type includes options such as `SKIP`.
 
-### Select rows
+### Compression
 
-Pass positional parameters as a list or named parameters as a map. ClickHouse
-gets the type from the placeholder, such as `UInt8` in the examples below.
+To compress a request, compress the entire body and set `content-encoding`.
+Ch decompresses gzip and Zstd for decoded results and HTTP error messages.
+Zstd decoding requires OTP 28 or later.
 
 ```elixir
-{:ok, pid} = Ch.start_link()
-
-{:ok, %Ch.Result{rows: [[0], [1], [2]]}} =
-  Ch.query(pid, "SELECT * FROM system.numbers LIMIT 3")
-
-{:ok, %Ch.Result{rows: [[0], [1], [2]]}} =
-  Ch.query(pid, "SELECT * FROM system.numbers LIMIT {$0:UInt8}", [3])
-
-{:ok, %Ch.Result{rows: [[0], [1], [2]]}} =
-  Ch.query(pid, "SELECT * FROM system.numbers LIMIT {limit:UInt8}", %{"limit" => 3})
-```
-
-Ch sends a `%NaiveDateTime{}` parameter as text. ClickHouse interprets it in the
-column's timezone or falls back to the server's timezone. A `%DateTime{}` goes
-over as a Unix timestamp, which ClickHouse treats as UTC.
-
-### Validate options
-
-Validation is opt-in. Both validators return `{:ok, validated_options}` or
-`{:error, %ArgumentError{}}`. Check Ch's startup options before opening the
-pool. You can warn about keys outside the two helpers and still pass them
-through to the pool.
-
-```elixir
-start_opts = [hostname: "localhost", pool_size: 2]
-{ch_opts, rest} = Keyword.split(start_opts, Ch.start_option_keys())
-{db_opts, other_opts} = Keyword.split(rest, DBConnection.available_start_options())
-
-# Valid keys such as :debug, :spawn_opt, :max_lifetime, and :shutdown can land here.
-if other_opts != [] do
-  IO.warn("Startup option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
-end
-
-{:ok, ch_opts} = Ch.validate_start_options(ch_opts)
-{:ok, pool} = Ch.start_link(ch_opts ++ db_opts ++ other_opts)
-```
-
-Do the same before running a query. Keep DBConnection's `:timeout` and any
-pool-specific options in the list you pass to Ch.
-
-```elixir
-query_opts = [settings: [max_threads: 2], timeout: to_timeout(second: 5)]
-{ch_opts, rest} = Keyword.split(query_opts, Ch.query_option_keys())
-{db_opts, other_opts} = Keyword.split(rest, DBConnection.available_connection_options())
-
-# Valid keys such as :caller and :checkout_retries can land here.
-if other_opts != [] do
-  IO.warn("Query option keys to review: #{inspect(Keyword.keys(other_opts))}", [])
-end
-
-{:ok, ch_opts} = Ch.validate_query_options(ch_opts)
-
-{:ok, %Ch.Result{rows: [[1]]}} =
-  Ch.query(pool, "SELECT 1", [], ch_opts ++ db_opts ++ other_opts)
-```
-
-### Select rows in a custom format
-
-Choose the response format with `:format`. With `JSONCompact`, Ch puts the JSON
-in `rows` as iodata, ready to pass to Jason. See the [ClickHouse formats reference](https://clickhouse.com/docs/en/interfaces/formats).
-
-```elixir
-%Ch.Result{rows: json} =
-  Ch.query!(pid, "SELECT * FROM system.numbers LIMIT 3", [], format: "JSONCompact")
-
-%{"data" => [[0], [1], [2]]} = Jason.decode!(json)
-```
-
-> Since **ClickHouse 26.8**, the `X-ClickHouse-Format` header takes precedence over a
-> `FORMAT` clause when ClickHouse chooses the response format. For selects
-> without explicit column types, Ch defaults to `RowBinaryWithNamesAndTypes`.
-> Set `:format` to request a different response format. ClickHouse still reads
-> the input format from `INSERT ... FORMAT ...`. See the [ClickHouse change](https://github.com/ClickHouse/ClickHouse/pull/105249).
-
-### Send large parameter lists through a reverse proxy
-
-A long parameter list can push the request URL past a reverse proxy's length
-limit and trigger a `414 Request-URI Too Large` error. Set `multipart: true` to
-send the SQL and parameters in the request body.
-
-```elixir
-{:ok, pid} = Ch.start_link()
-
-%Ch.Result{rows: [[[1, 2, 3 | _rest]]]} =
-  Ch.query!(pid, "SELECT {ids:Array(UInt64)}", %{"ids" => Enum.to_list(1..10_000)}, multipart: true)
-```
-
-> Multipart support arrived in `v0.6.2`. Set `multipart: true` on each query
-> that needs it. Pool-wide configuration is planned for a future release.
-
-### Insert rows
-
-An `INSERT` can take literal values, bind query parameters, or read its input
-from a `SELECT`.
-
-```elixir
-{:ok, pid} = Ch.start_link()
-
-Ch.query!(pid, "CREATE TABLE IF NOT EXISTS ch_demo(id UInt64) ENGINE Null")
-
-%Ch.Result{num_rows: 2} =
-  Ch.query!(pid, "INSERT INTO ch_demo(id) VALUES (0), (1)")
-
-%Ch.Result{num_rows: 2} =
-  Ch.query!(pid, "INSERT INTO ch_demo(id) VALUES ({$0:UInt8}), ({$1:UInt32})", [0, 1])
-
-%Ch.Result{num_rows: 2} =
-  Ch.query!(pid, "INSERT INTO ch_demo(id) VALUES ({a:UInt16}), ({b:UInt64})", %{"a" => 0, "b" => 1})
-
-%Ch.Result{num_rows: 2} =
-  Ch.query!(pid, "INSERT INTO ch_demo(id) SELECT number FROM system.numbers LIMIT {limit:UInt8}", %{"limit" => 2})
-```
-
-### Insert rows as RowBinary
-
-Use `FORMAT RowBinary` to send rows in binary form. Pass `:types` and Ch will
-encode the values for you. See the [RowBinary format reference](https://clickhouse.com/docs/en/interfaces/formats/RowBinary).
-
-```elixir
-{:ok, pid} = Ch.start_link()
-
-Ch.query!(pid, "CREATE TABLE IF NOT EXISTS ch_demo(id UInt64) ENGINE Null")
-
-types = ["UInt64"]
-# or
-types = [Ch.Types.u64()]
-# or
-types = [:u64]
-
-%Ch.Result{num_rows: 2} =
-  Ch.query!(pid, "INSERT INTO ch_demo(id) FORMAT RowBinary", [[0], [1]], types: types)
-```
-
-If you've already encoded the rows, append the data after the SQL and a newline.
-Pass the whole list as the statement, as in
-`["INSERT INTO ch_demo(id) FORMAT RowBinary\n", data]`.
-
-Supply both `:names` and `:types` to include column metadata in the insert
-header. ClickHouse can use that metadata to check the incoming types. See the
-[RowBinaryWithNamesAndTypes format reference](https://clickhouse.com/docs/en/interfaces/formats/RowBinaryWithNamesAndTypes).
-
-```elixir
-sql = "INSERT INTO ch_demo FORMAT RowBinaryWithNamesAndTypes"
-opts = [names: ["id"], types: ["UInt64"]]
-rows = [[0], [1]]
-
-%Ch.Result{num_rows: 2} = Ch.query!(pid, sql, rows, opts)
-```
-
-### Read and insert JSON columns
-
-Pass Elixir maps for JSON columns. With `FORMAT RowBinary`, use `:json` in the
-`:types` list. For `RowBinaryWithNamesAndTypes`, the type name in the insert
-header must match the column's type exactly, including the order of its options.
-Run `DESCRIBE TABLE` to get the name ClickHouse expects.
-
-```console
-$ clickhouse-client
-
-:) CREATE TABLE ch_json_demo (payload JSON(SKIP debug, user.id UInt64, max_dynamic_paths = 16, request Tuple(method String, status UInt16))) ENGINE = Memory;
-
-Ok.
-
-:) DESCRIBE TABLE ch_json_demo FORMAT Vertical;
-
-Row 1:
-──────
-name:               payload
-type:               JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)
-...
-```
-
-Copy the `type` value from the output and decode it once with
-`Ch.Types.decode/1`. You can reuse the decoded type across inserts.
-
-```elixir
-{:ok, pid} = Ch.start_link()
-
-payload_type =
-  Ch.Types.decode(
-    "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
-  )
-
-payload = %{
-  "user" => %{"id" => 42},
-  "request" => %{"method" => "POST", "status" => 201},
-  "action" => "signup",
-  "debug" => true
-}
-
-%Ch.Result{num_rows: 1} =
-  Ch.query!(pid, "INSERT INTO ch_json_demo FORMAT RowBinaryWithNamesAndTypes", [[payload]],
-    names: ["payload"],
-    types: [payload_type]
-  )
-
-stored_payload = Map.delete(payload, "debug")
-%Ch.Result{rows: [[^stored_payload]]} = Ch.query!(pid, "SELECT payload FROM ch_json_demo")
-```
-
-Use the same type name when you declare the field in an `ecto_ch` schema.
-
-```elixir
-field :payload, Ch,
-  type: "JSON(max_dynamic_paths=16, request Tuple(method String, status UInt16), `user.id` UInt64, SKIP debug)"
-```
-
-### Insert rows in a custom format
-
-Name the input format in the SQL, then append a newline and the data you've
-encoded. The example below sends two CSV rows. See the [ClickHouse formats reference](https://clickhouse.com/docs/en/interfaces/formats).
-
-```elixir
-{:ok, pid} = Ch.start_link()
-
-Ch.query!(pid, "CREATE TABLE IF NOT EXISTS ch_demo(id UInt64) ENGINE Null")
-
-csv = [0, 1] |> Enum.map(&to_string/1) |> Enum.intersperse(?\n)
-
-%Ch.Result{num_rows: 2} =
-  Ch.query!(pid, ["INSERT INTO ch_demo(id) FORMAT CSV\n", csv])
-```
-
-### Stream a chunked RowBinary insert
-
-Use `Ch.stream` inside `DBConnection.run/2` for lazy inserts. The stream sends
-each encoded batch as it becomes available, using one HTTP request with
-`Transfer-Encoding: chunked`.
-
-```elixir
-{:ok, pid} = Ch.start_link()
-
-Ch.query!(pid, "CREATE TABLE IF NOT EXISTS ch_demo(id UInt64) ENGINE Null")
-
-:ok =
-  DBConnection.run(pid, fn conn ->
-    insert = Ch.stream(conn, "INSERT INTO ch_demo(id) FORMAT RowBinary\n")
-
-    Stream.repeatedly(fn -> [:rand.uniform(100)] end)
-    |> Stream.chunk_every(100)
-    |> Stream.map(&Ch.RowBinary.encode_rows(&1, ["UInt64"]))
-    |> Stream.take(10)
-    |> Stream.into(insert)
-    |> Stream.run()
-  end)
-```
-
-### Query with custom settings
-
-Pass `:settings` to override the connection's defaults for a single query.
-See the [ClickHouse settings reference](https://clickhouse.com/docs/en/operations/settings/settings).
-
-```elixir
-{:ok, pid} = Ch.start_link()
-
-settings = [async_insert: 1]
-
-%Ch.Result{rows: [["async_insert", "Bool", "0"]]} =
-  Ch.query!(pid, "SHOW SETTINGS LIKE 'async_insert'")
-
-%Ch.Result{rows: [["async_insert", "Bool", "1"]]} =
-  Ch.query!(pid, "SHOW SETTINGS LIKE 'async_insert'", [], settings: settings)
+body = :zlib.gzip(["INSERT INTO events FORMAT CSV\n", "4,Ed\n"])
+Ch.query!(pool, body, %{}, headers: [{"content-encoding", "gzip"}])
+
+Ch.query!(pool, "SELECT * FROM events", %{},
+  headers: [{"accept-encoding", "gzip"}],
+  settings: [enable_http_compression: 1]
+)
 ```
 
 ## Caveats
@@ -340,7 +141,7 @@ inserted_rows = [[nil, nil, nil]]
 selected_rows = [[nil, 0, 0]]
 
 %Ch.Result{num_rows: 1} =
-  Ch.query!(pid, "INSERT INTO ch_nulls(a, b, c) FORMAT RowBinary", inserted_rows, types: types)
+  Ch.query!(pid, ["INSERT INTO ch_nulls(a, b, c) FORMAT RowBinary\n", Ch.RowBinary.encode_rows(inserted_rows, types)])
 
 %Ch.Result{rows: ^selected_rows} =
   Ch.query!(pid, "SELECT * FROM ch_nulls")
@@ -357,7 +158,8 @@ INSERT INTO ch_nulls
   FORMAT RowBinary\
 """
 
-Ch.query!(pid, sql, inserted_rows, types: ["Nullable(UInt8)", "Nullable(UInt8)", "UInt8"])
+types = ["Nullable(UInt8)", "Nullable(UInt8)", "UInt8"]
+Ch.query!(pid, [sql, ?\n, Ch.RowBinary.encode_rows(inserted_rows, types)])
 
 %Ch.Result{rows: [[0], [10]]} =
   Ch.query!(pid, "SELECT b FROM ch_nulls ORDER BY b")
@@ -380,29 +182,29 @@ bin = "\x61\xF0\x80\x80\x80b"
 utf8 = "a�b"
 
 %Ch.Result{num_rows: 1} =
-  Ch.query!(pid, "INSERT INTO ch_utf8(str) FORMAT RowBinary", [[bin]], types: ["String"])
+  Ch.query!(pid, ["INSERT INTO ch_utf8(str) FORMAT RowBinary\n", Ch.RowBinary.encode_row([bin], ["String"])])
 
 %Ch.Result{rows: [[^utf8]]} =
   Ch.query!(pid, "SELECT * FROM ch_utf8")
 
-%Ch.Result{rows: %{"data" => [[^utf8]]}} =
+%Ch.Result{data: %{"data" => [[^utf8]]}} =
   pid
-  |> Ch.query!("SELECT * FROM ch_utf8", [], format: "JSONCompact")
-  |> Map.update!(:rows, &Jason.decode!/1)
+  |> Ch.query!("SELECT * FROM ch_utf8", %{}, format: "JSONCompact")
+  |> Map.update!(:data, &Jason.decode!/1)
 ```
 
 Use the `:binary` type to read the raw bytes and skip UTF-8 validation.
 
 ```elixir
-%Ch.Result{rows: [[^bin]]} =
-  Ch.query!(pid, "SELECT * FROM ch_utf8", [], types: [:binary])
+%Ch.Result{data: bytes} = Ch.query!(pid, "SELECT * FROM ch_utf8", %{}, format: "RowBinary")
+[[^bin]] = Ch.RowBinary.decode_rows(IO.iodata_to_binary(bytes), [:binary])
 ```
 
 ### Binary references in RowBinary
 
 Decoded `FixedString` and raw `:binary` values can share the response buffer. A
 single retained value can keep the entire buffer alive after you discard the
-result or stream chunk.
+result.
 
 If you keep one of these binaries in a cache or a long-lived process, copy it
 with `:binary.copy/1`. Ch copies column and type names when it decodes the header.
@@ -455,7 +257,8 @@ taipei = DateTime.shift_zone!(utc, "Asia/Taipei")
 
 rows = [["naive", naive], ["utc", utc], ["taipei", taipei]]
 
-Ch.query!(pid, "INSERT INTO ch_datetimes(name, datetime) FORMAT RowBinary", rows, types: ["String", "DateTime"])
+data = Ch.RowBinary.encode_rows(rows, ["String", "DateTime"])
+Ch.query!(pid, ["INSERT INTO ch_datetimes(name, datetime) FORMAT RowBinary\n", data])
 
 %Ch.Result{
   rows: [
