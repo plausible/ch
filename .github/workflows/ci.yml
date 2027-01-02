@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   test:
-    name: "test @ elixir:${{ matrix.elixir }} otp:${{ matrix.otp }} clickhouse:${{ matrix.clickhouse }}${{ matrix.checks && ' +checks' || '' }}"
+    name: "test @ elixir:${{ matrix.elixir }} otp:${{ matrix.otp }} clickhouse:${{ matrix.clickhouse }}${{ matrix.dialyzer && ' +dialyzer' || '' }}${{ matrix.lint && ' +lint' || '' }}"
     runs-on: ubuntu-24.04
 
     env:
@@ -32,7 +32,8 @@ jobs:
           - elixir: ">0"
             otp: ">0"
             clickhouse: latest
-            checks: true
+            dialyzer: true
+            lint: true
 
           # Plausible versions
           # - https://github.com/plausible/analytics/blob/master/.tool-versions
@@ -74,29 +75,29 @@ jobs:
             test-${{ steps.beam.outputs.elixir-version }}-refs/heads/master-
 
       - run: mix deps.get --only "$MIX_ENV"
-        if: ${{ !matrix.checks }}
+        if: ${{ !matrix.lint }}
 
       - run: mix deps.get --check-locked
-        if: ${{ matrix.checks }}
+        if: ${{ matrix.lint }}
 
       - run: mix deps.unlock --check-unused
-        if: ${{ matrix.checks }}
+        if: ${{ matrix.lint }}
 
       - run: mix compile --warnings-as-errors
 
       - run: mix format --check-formatted
-        if: ${{ matrix.checks }}
+        if: ${{ matrix.lint }}
 
       - run: mix test --include slow
 
       - name: Get Dialyzer PLT filename
-        if: ${{ matrix.checks }}
+        if: ${{ matrix.dialyzer }}
         id: plt
         run: |
           mix run --no-compile --no-start -e 'IO.puts("name=#{Path.basename(Dialyxir.Project.deps_plt())}")' >> "$GITHUB_OUTPUT"
 
       - name: Restore PLTs cache
-        if: ${{ matrix.checks }}
+        if: ${{ matrix.dialyzer }}
         uses: actions/cache@v6
         with:
           path: plts
@@ -104,7 +105,7 @@ jobs:
           restore-keys: plts-${{ steps.plt.outputs.name }}-
 
       - run: mix dialyzer --format github
-        if: ${{ matrix.checks }}
+        if: ${{ matrix.dialyzer }}
 
       - uses: crate-ci/typos@master
-        if: ${{ matrix.checks }}
+        if: ${{ matrix.lint }}
