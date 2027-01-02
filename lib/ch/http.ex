@@ -12,7 +12,7 @@ defmodule Ch.HTTP do
   @type deadline :: {:deadline, integer} | :infinity
 
   @spec to_deadline(timeout | deadline) :: deadline
-  def to_deadline(:infinity = inf), do: inf
+  def to_deadline(:infinity), do: :infinity
   def to_deadline({:deadline, _timestamp} = deadline), do: deadline
 
   def to_deadline(timeout) when is_integer(timeout) do
@@ -20,7 +20,7 @@ defmodule Ch.HTTP do
   end
 
   @spec to_timeout(timeout | deadline) :: timeout
-  def to_timeout(:infinity = inf), do: inf
+  def to_timeout(:infinity), do: :infinity
   def to_timeout(timeout) when is_integer(timeout), do: timeout
 
   def to_timeout({:deadline, timestamp}) do
@@ -31,37 +31,41 @@ defmodule Ch.HTTP do
 
   @spec path(params(), Enumerable.t()) :: String.t()
   def path(params, options \\ []) when is_map(params) do
-    params = params |> encode_params() |> URI.encode_query()
-    options = URI.encode_query(options)
-
-    case {params, options} do
-      {"", ""} -> "/"
-      {"", options} -> "/?" <> options
-      {params, ""} -> "/?" <> params
-      {params, options} -> "/?" <> params <> "&" <> options
+    case URI.encode_query(Enum.concat(query_params(params), options)) do
+      "" -> "/"
+      query -> "/?" <> query
     end
   end
 
-  # Encodes query parameters for ClickHouse HTTP URL binding.
-  #
-  # ClickHouse uses an "escaped" parameter format identical to its TSV format escaping
-  # (see https://clickhouse.com/docs/en/interfaces/http#tabs-in-url-parameters):
-  # tab (\t), newline (\n), and backslash (\) are backslash-escaped.
-  defp encode_params(params) do
+  @doc false
+  def query_params(params) when is_map(params) do
     Enum.map(params, fn {k, v} -> {"param_#{k}", encode_param(v)} end)
   end
 
+  def query_params(params) when is_list(params) do
+    Enum.with_index(params, fn v, idx -> {"param_$#{idx}", encode_param(v)} end)
+  end
+
+  # ClickHouse uses TSV escaping for HTTP parameters, including tabs and newlines.
   @doc false
   def encode_param(n) when is_integer(n), do: Integer.to_string(n)
   def encode_param(f) when is_float(f), do: Float.to_string(f)
 
   def encode_param(b) when is_binary(b) do
-    escape_param([{"\\", "\\\\"}, {"\t", "\\\t"}, {"\n", "\\\n"}], b)
+    b
+    |> String.replace("\\", "\\\\")
+    |> String.replace("\t", "\\\t")
+    |> String.replace("\n", "\\\n")
   end
 
   def encode_param(b) when is_boolean(b), do: Atom.to_string(b)
   def encode_param(nil), do: "\\N"
-  def encode_param(%Decimal{} = d), do: decimal_to_string!(d)
+
+  def encode_param(%Decimal{coef: coef}) when coef in [:NaN, :inf] do
+    raise ArgumentError, "ClickHouse Decimal values must be finite"
+  end
+
+  def encode_param(%Decimal{} = d), do: Decimal.to_string(d, :scientific)
   def encode_param(%Date{} = date), do: Date.to_iso8601(date)
   def encode_param(%NaiveDateTime{} = naive), do: NaiveDateTime.to_iso8601(naive)
   def encode_param(%Time{} = time), do: Time.to_iso8601(time)
@@ -96,27 +100,13 @@ defmodule Ch.HTTP do
   end
 
   def encode_param(m) when is_map(m) do
-    IO.iodata_to_binary([?{, encode_map_params(Map.to_list(m)), ?}])
+    IO.iodata_to_binary([?{, Enum.map_intersperse(Map.to_list(m), ?,, &encode_map_param/1), ?}])
   end
 
-  defp encode_array_params([last]), do: encode_array_param(last)
-
-  defp encode_array_params([s | rest]) do
-    [encode_array_param(s), ?, | encode_array_params(rest)]
-  end
-
-  defp encode_array_params([] = empty), do: empty
-
-  defp encode_map_params([last]), do: encode_map_param(last)
-
-  defp encode_map_params([kv | rest]) do
-    [encode_map_param(kv), ?, | encode_map_params(rest)]
-  end
-
-  defp encode_map_params([] = empty), do: empty
+  defp encode_array_params(values), do: Enum.map_intersperse(values, ?,, &encode_array_param/1)
 
   defp encode_array_param(s) when is_binary(s) do
-    [?', escape_param([{"'", "''"}, {"\\", "\\\\"}], s), ?']
+    [?', s |> String.replace("'", "''") |> String.replace("\\", "\\\\"), ?']
   end
 
   defp encode_array_param(nil), do: "null"
@@ -130,20 +120,6 @@ defmodule Ch.HTTP do
   defp encode_map_param({k, v}) do
     [encode_array_param(k), ?:, encode_array_param(v)]
   end
-
-  defp escape_param([{pattern, replacement} | escapes], param) do
-    param = String.replace(param, pattern, replacement)
-    escape_param(escapes, param)
-  end
-
-  defp escape_param([], param), do: param
-
-  @compile inline: [decimal_to_string!: 1]
-  defp decimal_to_string!(%Decimal{coef: coef}) when coef in [:NaN, :inf] do
-    raise ArgumentError, "ClickHouse Decimal values must be finite"
-  end
-
-  defp decimal_to_string!(d), do: Decimal.to_string(d, :scientific)
 
   @user_agent "ch/" <> Mix.Project.config()[:version]
 
@@ -160,65 +136,63 @@ defmodule Ch.HTTP do
   @spec encode_request(iodata(), params(), [request_option()]) :: request()
   def encode_request(body, params \\ %{}, opts \\ [])
       when is_map(params) and (is_binary(body) or is_list(body)) do
-    settings = Keyword.get(opts, :settings, [])
-    headers = Enum.map(Keyword.get(opts, :headers, []), fn {k, v} -> {String.downcase(k), v} end)
-
     headers =
-      headers
-      |> put_new("user-agent", @user_agent)
-      |> put_new("x-clickhouse-format", opts[:format] || "RowBinaryWithNamesAndTypes")
-      |> put_new("x-clickhouse-database", opts[:database])
-      |> put_new("x-clickhouse-user", opts[:username])
-      |> put_new("x-clickhouse-key", opts[:password])
+      headers(Keyword.get(opts, :headers, []), [
+        {"user-agent", @user_agent},
+        {"x-clickhouse-format", opts[:format] || "RowBinaryWithNamesAndTypes"},
+        {"x-clickhouse-database", opts[:database]},
+        {"x-clickhouse-user", opts[:username]},
+        {"x-clickhouse-key", opts[:password]}
+      ])
 
-    {"POST", path(params, settings), headers, body}
+    {"POST", path(params, Keyword.get(opts, :settings, [])), headers, body}
   end
 
-  defp put_new(headers, _key, nil), do: headers
+  @doc false
+  def headers(headers, defaults) do
+    Enum.reduce(defaults, normalize_headers(headers), fn
+      {_, nil}, acc -> acc
+      {key, _} = pair, acc -> if List.keymember?(acc, key, 0), do: acc, else: [pair | acc]
+    end)
+  end
 
-  defp put_new(headers, key, value) do
-    if List.keymember?(headers, key, 0), do: headers, else: [{key, value} | headers]
+  defp normalize_headers(headers) do
+    Enum.map(headers, fn {name, value} -> {String.downcase(name, :ascii), value} end)
   end
 
   @spec decode_response(Mint.Types.status(), Mint.Types.headers(), iodata(), decode: boolean()) ::
           {:ok, Ch.Result.t()} | {:error, Ch.Error.t()}
-  def decode_response(status, headers, data, opts \\ []) do
-    headers = Enum.map(headers, fn {name, value} -> {String.downcase(name, :ascii), value} end)
-    decode? = Keyword.get(opts, :decode, true)
+  def decode_response(status, headers, data, opts \\ [])
 
-    cond do
-      status != 200 ->
-        {:error, response_error(status, headers, data)}
+  def decode_response(200, headers, data, opts) do
+    headers = normalize_headers(headers)
 
-      decode? and header(headers, "x-clickhouse-format") == "RowBinaryWithNamesAndTypes" ->
-        case decompress(data, headers) do
-          "" ->
-            raw_result(headers, data)
+    with true <- Keyword.get(opts, :decode, true) and row_binary?(headers),
+         bytes when bytes != "" <- decompress(data, headers) do
+      [columns, types | rows] = RowBinary.decode_names_and_types_and_rows(bytes)
 
-          bytes ->
-            [columns, types | rows] = RowBinary.decode_names_and_types_and_rows(bytes)
-
-            {:ok,
-             %Result{
-               columns: columns,
-               types: types,
-               rows: rows,
-               num_rows: length(rows),
-               headers: headers
-             }}
-        end
-
-      true ->
-        raw_result(headers, data)
+      {:ok,
+       %Result{
+         headers: headers,
+         columns: columns,
+         types: types,
+         rows: rows,
+         num_rows: length(rows)
+       }}
+    else
+      _ -> {:ok, %Result{headers: headers, data: data, num_rows: written_rows(headers)}}
     end
   end
 
-  defp response_error(status, headers, data) do
-    Ch.Error.new(status, headers, decompress(data, headers))
+  def decode_response(status, headers, data, _opts) do
+    {:error, response_error(status, normalize_headers(headers), data)}
   end
 
-  defp raw_result(headers, data) do
-    {:ok, %Result{headers: headers, data: data, num_rows: written_rows(headers)}}
+  defp row_binary?(headers),
+    do: header(headers, "x-clickhouse-format") == "RowBinaryWithNamesAndTypes"
+
+  defp response_error(status, headers, data) do
+    Ch.Error.new(status, headers, decompress(data, headers))
   end
 
   defp written_rows(headers) do
@@ -231,7 +205,8 @@ defmodule Ch.HTTP do
     end
   end
 
-  defp header(headers, name), do: :proplists.get_value(name, headers, nil)
+  @doc false
+  def header(headers, name), do: :proplists.get_value(name, headers, nil)
 
   defp decompress(data, headers) do
     encoding = header(headers, "content-encoding")
@@ -296,7 +271,7 @@ defmodule Ch.HTTP do
 
       true ->
         with {:ok, conn, _ref} <- HTTP1.request(conn, method, path, headers, body) do
-          recv(conn, deadline, [], nil, [], [])
+          recv(conn, [], &recv_before_deadline(&1, deadline))
         end
     end
   end
@@ -337,95 +312,89 @@ defmodule Ch.HTTP do
     %{}
   end
 
-  # A new status starts a new response after an informational response such as 100 Continue.
-  defp recv(conn, deadline, [{:status, _, status} | rest], _, _, _) do
-    recv(conn, deadline, rest, status, [], [])
-  end
-
-  defp recv(conn, deadline, [{:headers, _, more} | rest], status, headers, data) do
-    recv(conn, deadline, rest, status, headers ++ more, data)
-  end
-
-  defp recv(conn, deadline, [{:data, _, chunk} | rest], status, headers, data) do
-    recv(conn, deadline, rest, status, headers, [chunk | data])
-  end
-
-  defp recv(conn, _deadline, [{:done, _}], status, headers, data) do
-    {:ok, conn, status, headers, Enum.reverse(data)}
-  end
-
-  defp recv(conn, _deadline, [{:error, _, error} | _], _, _, _) do
-    {:error, conn, error}
-  end
-
-  defp recv(conn, deadline, [], status, headers, data) do
+  defp recv_before_deadline(conn, deadline) do
     case to_timeout(deadline) do
-      0 ->
-        {:error, conn, Mint.TransportError.exception(reason: :timeout)}
-
-      timeout ->
-        case HTTP1.recv(conn, 0, timeout) do
-          {:ok, conn, responses} -> recv(conn, deadline, responses, status, headers, data)
-          {:error, conn, error, _} -> {:error, conn, error}
-        end
+      0 -> {:error, conn, Mint.TransportError.exception(reason: :timeout), []}
+      timeout -> HTTP1.recv(conn, 0, timeout)
     end
   end
 
-  # Pass through Mint events for requests started outside Ch.HTTP.
+  @doc false
+  def recv(conn, events, read), do: recv(conn, events, read, nil, [], [])
+
+  # A new status starts a new response after an informational response such as 100 Continue.
+  defp recv(conn, [{:status, _, status} | rest], read, _, _, _) do
+    recv(conn, rest, read, status, [], [])
+  end
+
+  defp recv(conn, [{:headers, _, more} | rest], read, status, headers, data) do
+    recv(conn, rest, read, status, headers ++ more, data)
+  end
+
+  defp recv(conn, [{:data, _, chunk} | rest], read, status, headers, data) do
+    recv(conn, rest, read, status, headers, [chunk | data])
+  end
+
+  defp recv(conn, [{:done, _}], _read, status, headers, data) do
+    {:ok, conn, status, headers, Enum.reverse(data)}
+  end
+
+  defp recv(conn, [{:error, _, error} | _], _read, _, _, _), do: {:error, conn, error}
+
+  defp recv(conn, [], read, status, headers, data) do
+    case read.(conn) do
+      {:ok, conn, events} -> recv(conn, events, read, status, headers, data)
+      {:error, conn, error, _} -> {:error, conn, error}
+    end
+  end
+
   defp handle_event(event, responses) do
     ref = elem(event, 1)
 
     case responses do
       %{^ref => state} ->
-        case advance(state, event, ref) do
-          {events, :done} ->
-            close_decoder(state)
-            {events, Map.delete(responses, ref)}
+        {events, next} = advance(state, event)
 
-          {events, next} ->
-            {events, Map.put(responses, ref, next)}
+        done? = next == :done or elem(event, 0) in [:done, :error]
+        if done? or next == :discard, do: close_decoder(state)
+
+        if done? do
+          {events, Map.delete(responses, ref)}
+        else
+          {events, Map.put(responses, ref, next)}
         end
 
       _ ->
+        # Pass through Mint events for requests started outside Ch.HTTP.
         {[event], responses}
     end
   end
 
-  defp advance(state, event, ref) do
+  defp advance(state, event) do
     decode_event(state, event)
   rescue
     error ->
-      # The HTTP response can still have bytes in flight. Drain them without
-      # producing a second terminal event for this request.
-      if elem(event, 0) == :done do
-        {[{:error, ref, error}], :done}
-      else
-        close_decoder(state)
-        {[{:error, ref, error}], :discard}
-      end
+      # Drain any remaining bytes without emitting a second terminal event.
+      {[{:error, elem(event, 1), error}], :discard}
   end
 
-  defp decode_event(:discard, event) when elem(event, 0) in [:done, :error], do: {[], :done}
   defp decode_event(:discard, _event), do: {[], :discard}
-  defp decode_event(_state, {:error, _, _} = event), do: {[event], :done}
 
-  # Informational responses pass through until the final status arrives.
-  defp decode_event({:waiting, decode?}, {:status, _, status} = event) when status >= 200 do
-    {[event], {:status, status, decode?}}
+  defp decode_event({:waiting, decode?}, {:status, _, 200} = event) do
+    {[event], if(decode?, do: :headers, else: :done)}
   end
 
-  defp decode_event({:status, 200, decode?}, {:headers, _, headers} = event) do
-    if decode? and header(headers, "x-clickhouse-format") == "RowBinaryWithNamesAndTypes" do
+  defp decode_event({:waiting, _}, {:status, _, status} = event) when status >= 200 do
+    {[event], {:error_body, status, [], []}}
+  end
+
+  defp decode_event(:headers, {:headers, _, headers} = event) do
+    if row_binary?(headers) do
       decoder = open_decoder(header(headers, "content-encoding"))
       {[event], {:binary, decoder, :empty}}
     else
-      # Raw response events no longer need a decoder.
       {[event], :done}
     end
-  end
-
-  defp decode_event({:status, status, _}, {:headers, _, headers} = event) do
-    {[event], {:error_body, status, headers, []}}
   end
 
   defp decode_event({:error_body, status, headers, chunks}, {:headers, _, trailers} = event) do
@@ -443,7 +412,7 @@ defmodule Ch.HTTP do
 
   defp decode_event({:binary, decoder, state}, {:data, ref, data}) do
     bytes = decompress_chunk(decoder, data)
-    state = if state == :empty, do: {:header, "", nil}, else: state
+    state = if state == :empty, do: {nil, "", nil}, else: state
     {events, state} = decode_chunk(state, ref, bytes)
     {events, {:binary, decoder, state}}
   end
@@ -458,58 +427,42 @@ defmodule Ch.HTTP do
 
     terminal =
       case state do
-        {:header, "", nil} ->
+        {_, "", nil} ->
           done
 
-        {:header, _, _} ->
+        {nil, _, _} ->
           {:error, ref, ArgumentError.exception("incomplete RowBinaryWithNamesAndTypes header")}
 
-        {:rows, _, "", nil} ->
-          done
-
-        {:rows, _, _, _} ->
+        _ ->
           {:error, ref, ArgumentError.exception("incomplete RowBinary row")}
       end
 
     {events ++ [terminal], :done}
   end
 
-  defp decode_event(_, {:done, _} = event), do: {[event], :done}
   defp decode_event(state, event), do: {[event], state}
 
   defp decode_chunk(state, _, ""), do: {[], state}
 
-  defp decode_chunk({:header, buffer, continuation}, ref, data) do
+  # The schema is nil until the header supplies the column types.
+  defp decode_chunk({nil, buffer, continuation}, ref, data) do
     case RowBinary.decode_header_continue(buffer <> data, continuation) do
       {:more, rest, continuation} ->
-        {[], {:header, rest, continuation}}
+        {[], {nil, rest, continuation}}
 
       {:ok, names, types, rest} ->
-        schema = RowBinary.decoding_types(types)
-
-        schema = if Enum.all?(schema, &zero_width?/1), do: :zero_width, else: schema
-
-        {events, state} = decode_chunk({:rows, schema, "", nil}, ref, rest)
+        {events, state} = decode_chunk({RowBinary.decoding_types(types), "", nil}, ref, rest)
         {[{:columns, ref, names, types} | events], state}
     end
   end
 
-  defp decode_chunk({:rows, :zero_width, _, _}, _, _) do
-    raise ArgumentError, "RowBinary schema consumes no bytes"
-  end
-
-  defp decode_chunk({:rows, types, buffer, continuation}, ref, data) do
+  defp decode_chunk({types, buffer, continuation}, ref, data) do
     {rows, rest, continuation} =
       RowBinary.decode_rows_continue(buffer <> data, types, continuation)
 
     events = if rows == [], do: [], else: [{:rows, ref, rows}]
-    {events, {:rows, types, rest, continuation}}
+    {events, {types, rest, continuation}}
   end
-
-  defp zero_width?(:nothing), do: true
-  defp zero_width?({:fixed_string, 0}), do: true
-  defp zero_width?({:tuple, types}), do: Enum.all?(types, &zero_width?/1)
-  defp zero_width?(_), do: false
 
   defp open_decoder(encoding) when encoding in [nil, "identity"], do: nil
 

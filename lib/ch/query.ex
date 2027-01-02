@@ -100,7 +100,7 @@ end
 defimpl DBConnection.Query, for: Ch.Query do
   @dialyzer :no_improper_lists
   alias Ch.{Query, Result, RowBinary}
-  import Ch.HTTP, only: [encode_param: 1]
+  import Ch.HTTP, only: [encode_param: 1, query_params: 1]
 
   @spec parse(Query.t(), [Ch.query_option()]) :: Query.t()
   def parse(query, _opts), do: query
@@ -235,7 +235,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     [_status, headers | _data] = responses
 
     num_rows =
-      if summary = get_header(headers, "x-clickhouse-summary") do
+      if summary = Ch.HTTP.header(headers, "x-clickhouse-summary") do
         summary = Jason.decode!(summary)
 
         if written_rows = Map.get(summary, "written_rows") do
@@ -256,7 +256,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     # TODO potentially fails on x-progress-headers
     [_status, headers | data] = responses
 
-    case get_header(headers, "x-clickhouse-format") do
+    case Ch.HTTP.header(headers, "x-clickhouse-format") do
       "RowBinary" ->
         types = Keyword.fetch!(opts, :types)
         rows = data |> IO.iodata_to_binary() |> RowBinary.decode_rows(types)
@@ -280,33 +280,9 @@ defimpl DBConnection.Query, for: Ch.Query do
     end
   end
 
-  defp get_header(headers, key) do
-    case List.keyfind(headers, key, 0) do
-      {_, value} -> value
-      nil = not_found -> not_found
-    end
-  end
-
-  defp query_params(params) when is_map(params) do
-    Enum.map(params, fn {k, v} -> {"param_#{k}", encode_param(v)} end)
-  end
-
-  defp query_params(params) when is_list(params) do
-    params
-    |> Enum.with_index()
-    |> Enum.map(fn {v, idx} -> {"param_$#{idx}", encode_param(v)} end)
-  end
-
   @spec headers(Keyword.t(), Mint.Types.headers()) :: Mint.Types.headers()
   defp headers(opts, defaults \\ []) do
-    headers =
-      opts
-      |> Keyword.get(:headers, [])
-      |> Enum.map(fn {name, value} -> {String.downcase(name), value} end)
-
-    Enum.reduce(defaults, headers, fn {name, value}, headers ->
-      if List.keymember?(headers, name, 0), do: headers, else: [{name, value} | headers]
-    end)
+    Ch.HTTP.headers(Keyword.get(opts, :headers, []), defaults)
   end
 end
 
