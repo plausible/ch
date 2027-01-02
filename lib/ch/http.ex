@@ -132,7 +132,7 @@ defmodule Ch.HTTP do
   def encode_request(body, params \\ %{}, opts \\ [])
       when is_map(params) and (is_binary(body) or is_list(body)) do
     headers =
-      headers(Keyword.get(opts, :headers, []), [
+      build_headers(Keyword.get(opts, :headers, []), [
         {"user-agent", @user_agent},
         {"x-clickhouse-format", opts[:format] || "RowBinaryWithNamesAndTypes"},
         {"x-clickhouse-database", opts[:database]},
@@ -144,7 +144,7 @@ defmodule Ch.HTTP do
   end
 
   @doc false
-  def headers(headers, defaults) do
+  def build_headers(headers, defaults) do
     Enum.reduce(defaults, normalize_headers(headers), fn
       {_, nil}, acc -> acc
       {key, _} = pair, acc -> if List.keymember?(acc, key, 0), do: acc, else: [pair | acc]
@@ -184,14 +184,14 @@ defmodule Ch.HTTP do
   end
 
   defp row_binary?(headers),
-    do: header(headers, "x-clickhouse-format") == "RowBinaryWithNamesAndTypes"
+    do: get_header(headers, "x-clickhouse-format") == "RowBinaryWithNamesAndTypes"
 
   defp response_error(status, headers, data) do
     Ch.Error.new(status, headers, decompress(data, headers))
   end
 
   defp written_rows(headers) do
-    with summary when is_binary(summary) <- header(headers, "x-clickhouse-summary"),
+    with summary when is_binary(summary) <- get_header(headers, "x-clickhouse-summary"),
          {:ok, %{"written_rows" => count}} when is_binary(count) <- Jason.decode(summary),
          {n, ""} when n > 0 <- Integer.parse(count) do
       n
@@ -201,10 +201,10 @@ defmodule Ch.HTTP do
   end
 
   @doc false
-  def header(headers, name), do: :proplists.get_value(name, headers, nil)
+  def get_header(headers, name), do: :proplists.get_value(name, headers, nil)
 
   defp decompress(data, headers) do
-    encoding = header(headers, "content-encoding")
+    encoding = get_header(headers, "content-encoding")
 
     cond do
       encoding in [nil, "identity"] -> IO.iodata_to_binary(data)
@@ -222,31 +222,28 @@ defmodule Ch.HTTP do
       do: raise(ArgumentError, "Zstd decoding requires OTP 28 or later")
   end
 
-  @spec request(Mint.HTTP.t(), request()) ::
-          {:ok, Mint.HTTP.t(), Mint.Types.request_ref()}
-          | {:error, Mint.HTTP.t(), Mint.Types.error()}
+  @spec request(HTTP1.t(), request()) ::
+          {:ok, HTTP1.t(), Mint.Types.request_ref()} | {:error, HTTP1.t(), Mint.Types.error()}
   def request(conn, {method, path, headers, body}) when is_binary(body) or is_list(body) do
-    Mint.HTTP.request(conn, method, path, headers, body)
+    if HTTP1.open_request_count(conn) != 0 and HTTP1.open?(conn) do
+      raise ArgumentError, "expected a Mint connection with no outstanding requests"
+    end
+
+    HTTP1.request(conn, method, path, headers, body)
   end
 
   @spec request(HTTP1.t(), request(), timeout() | deadline()) ::
           {:ok, HTTP1.t(), Mint.Types.status(), Mint.Types.headers(), iodata()}
           | {:error, HTTP1.t(), Mint.Types.error()}
-  def request(conn, {method, path, headers, body}, timeout)
-      when is_integer(timeout) or timeout == :infinity or is_tuple(timeout) do
+  def request(conn, request, timeout) do
     deadline = to_deadline(timeout)
 
-    cond do
-      HTTP1.open_request_count(conn) != 0 ->
-        raise ArgumentError, "expected a Mint connection with no outstanding requests"
-
-      to_timeout(deadline) == 0 ->
-        {:error, conn, Mint.TransportError.exception(reason: :timeout)}
-
-      true ->
-        with {:ok, conn, _ref} <- HTTP1.request(conn, method, path, headers, body) do
-          recv(conn, [], &recv_before_deadline(&1, deadline))
-        end
+    if to_timeout(deadline) == 0 do
+      {:error, conn, Mint.TransportError.exception(reason: :timeout)}
+    else
+      with {:ok, conn, _ref} <- request(conn, request) do
+        recv(conn, [], &recv_before_deadline(&1, deadline))
+      end
     end
   end
 
@@ -291,64 +288,44 @@ defmodule Ch.HTTP do
           | {:columns, Mint.Types.request_ref(), [String.t()], [String.t()]}
           | {:rows, Mint.Types.request_ref(), [[term()]]}
 
-  @opaque decoder ::
+  @opaque continuation ::
             :headers
             | :discard
             | {:binary, term(), term()}
             | {:error_body, Mint.Types.status(), Mint.Types.headers(), [binary()]}
 
-  @type decoders :: %{optional(Mint.Types.request_ref()) => :decode | :raw | decoder()}
+  @type decoder :: :decode | :raw | :done | continuation()
 
-  @spec stream(Mint.HTTP.t(), term(), decoders()) ::
-          {:ok, Mint.HTTP.t(), [event()], decoders()}
-          | {:error, Mint.HTTP.t(), Mint.Types.error(), [event()], decoders()}
+  @spec stream(HTTP1.t(), term(), decoder()) ::
+          {:ok, HTTP1.t(), [event()], decoder()}
+          | {:error, HTTP1.t(), Mint.Types.error(), [event()], :done}
           | :unknown
-  def stream(conn, message, decoders) do
-    case Mint.HTTP.stream(conn, message) do
+  def stream(conn, message, decoder \\ :decode) do
+    case HTTP1.stream(conn, message) do
       {:ok, conn, events} ->
-        {events, decoders} = decode_stream(events, decoders)
-        {:ok, conn, events, decoders}
+        {events, decoder} = decode_stream(events, decoder)
+        {:ok, conn, events, decoder}
 
       {:error, conn, reason, events} ->
-        {events, decoders} = decode_stream(events, decoders)
-        decoders = if Mint.HTTP.open?(conn, :read), do: decoders, else: close_decoders(decoders)
-        {:error, conn, reason, events, decoders}
+        {events, decoder} = decode_stream(events, decoder)
+        close_decoder(decoder)
+        {:error, conn, reason, events, :done}
 
       :unknown ->
         :unknown
     end
   end
 
-  @spec decode_stream([Mint.Types.response()], decoders()) :: {[event()], decoders()}
-  def decode_stream(events, decoders) do
-    Enum.flat_map_reduce(events, decoders, &handle_event/2)
+  @spec decode_stream([Mint.Types.response()], decoder()) :: {[event()], decoder()}
+  def decode_stream(events, decoder \\ :decode) do
+    Enum.flat_map_reduce(events, decoder, &handle_event/2)
   end
 
-  @spec close_decoders(decoders()) :: %{}
-  def close_decoders(decoders) do
-    Enum.each(decoders, fn {_, state} -> close_decoder(state) end)
-    %{}
-  end
-
-  defp handle_event(event, decoders) do
-    ref = elem(event, 1)
-
-    case decoders do
-      %{^ref => state} ->
-        {events, next} = advance(state, event)
-
-        done? = next == :done or elem(event, 0) in [:done, :error]
-        if done? or next == :discard, do: close_decoder(state)
-
-        if done? do
-          {events, Map.delete(decoders, ref)}
-        else
-          {events, Map.put(decoders, ref, next)}
-        end
-
-      _ ->
-        {[event], decoders}
-    end
+  defp handle_event(event, decoder) do
+    {events, next} = advance(decoder, event)
+    next = if elem(event, 0) in [:done, :error], do: :done, else: next
+    if next in [:done, :discard], do: close_decoder(decoder)
+    {events, next}
   end
 
   defp advance(state, event) do
@@ -362,10 +339,9 @@ defmodule Ch.HTTP do
   defp decode_event(:discard, _event), do: {[], :discard}
 
   defp decode_event(:decode, {:status, _, 200} = event), do: {[event], :headers}
-  defp decode_event(:raw, {:status, _, 200} = event), do: {[event], :done}
 
   defp decode_event(mode, {:status, _, status} = event)
-       when mode in [:decode, :raw] and status >= 200 do
+       when mode in [:decode, :raw] and status > 200 do
     {[event], {:error_body, status, [], []}}
   end
 
@@ -373,10 +349,10 @@ defmodule Ch.HTTP do
     headers = normalize_headers(headers)
 
     if row_binary?(headers) do
-      decoder = open_decoder(header(headers, "content-encoding"))
+      decoder = open_decoder(get_header(headers, "content-encoding"))
       {[event], {:binary, decoder, :empty}}
     else
-      {[event], :done}
+      {[event], :raw}
     end
   end
 
@@ -496,11 +472,12 @@ defmodule Ch.HTTP do
     end
   end
 
-  defp close_decoder({:binary, {:gzip, z}, _}), do: :zlib.close(z)
+  @spec close_decoder(decoder()) :: :ok
+  def close_decoder({:binary, {:gzip, z}, _}), do: :zlib.close(z)
 
   if Code.ensure_loaded?(:zstd) do
-    defp close_decoder({:binary, {:zstd, ctx}, _}), do: :zstd.close(ctx)
+    def close_decoder({:binary, {:zstd, ctx}, _}), do: :zstd.close(ctx)
   end
 
-  defp close_decoder(_), do: :ok
+  def close_decoder(_), do: :ok
 end

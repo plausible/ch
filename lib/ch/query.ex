@@ -134,14 +134,14 @@ defimpl DBConnection.Query, for: Ch.Query do
         types = Keyword.fetch!(opts, :types)
         header = RowBinary.encode_names_and_types(names, types)
         data = RowBinary.encode_rows(params, types)
-        {_query_params = [], headers(opts), [statement, ?\n, header | data]}
+        {_query_params = [], build_headers(opts), [statement, ?\n, header | data]}
 
       types = Keyword.get(opts, :types) ->
         data = RowBinary.encode_rows(params, types)
-        {_query_params = [], headers(opts), [statement, ?\n | data]}
+        {_query_params = [], build_headers(opts), [statement, ?\n | data]}
 
       true ->
-        {query_params(params), headers(opts), statement}
+        {query_params(params), build_headers(opts), statement}
     end
   end
 
@@ -157,7 +157,8 @@ defimpl DBConnection.Query, for: Ch.Query do
     multipart = add_multipart_part(multipart, "query", statement, enc_boundary)
     multipart = [multipart | "--#{boundary}--\r\n"]
 
-    headers = headers(opts, [{"x-clickhouse-format", format}, {"content-type", content_type}])
+    headers =
+      build_headers(opts, [{"x-clickhouse-format", format}, {"content-type", content_type}])
 
     {_no_query_params = [], headers, multipart}
   end
@@ -166,7 +167,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     types = Keyword.get(opts, :types)
     default_format = if types, do: "RowBinary", else: "RowBinaryWithNamesAndTypes"
     format = Keyword.get(opts, :format) || default_format
-    {query_params(params), headers(opts, [{"x-clickhouse-format", format}]), statement}
+    {query_params(params), build_headers(opts, [{"x-clickhouse-format", format}]), statement}
   end
 
   defp multipart_params(params, boundary) when is_map(params) do
@@ -235,7 +236,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     [_status, headers | _data] = responses
 
     num_rows =
-      if summary = Ch.HTTP.header(headers, "x-clickhouse-summary") do
+      if summary = Ch.HTTP.get_header(headers, "x-clickhouse-summary") do
         summary = Jason.decode!(summary)
 
         if written_rows = Map.get(summary, "written_rows") do
@@ -256,7 +257,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     # TODO potentially fails on x-progress-headers
     [_status, headers | data] = responses
 
-    case Ch.HTTP.header(headers, "x-clickhouse-format") do
+    case Ch.HTTP.get_header(headers, "x-clickhouse-format") do
       "RowBinary" ->
         types = Keyword.fetch!(opts, :types)
         rows = data |> IO.iodata_to_binary() |> RowBinary.decode_rows(types)
@@ -280,9 +281,9 @@ defimpl DBConnection.Query, for: Ch.Query do
     end
   end
 
-  @spec headers(Keyword.t(), Mint.Types.headers()) :: Mint.Types.headers()
-  defp headers(opts, defaults \\ []) do
-    Ch.HTTP.headers(Keyword.get(opts, :headers, []), defaults)
+  @spec build_headers(Keyword.t(), Mint.Types.headers()) :: Mint.Types.headers()
+  defp build_headers(opts, defaults \\ []) do
+    Ch.HTTP.build_headers(Keyword.get(opts, :headers, []), defaults)
   end
 end
 

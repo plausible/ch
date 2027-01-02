@@ -117,7 +117,7 @@ defmodule Ch.Connection do
     {query_params, extra_headers, body} = params
 
     path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
+    headers = build_headers(conn, extra_headers, opts)
 
     with {:ok, conn} <- ensure_connected(conn),
          {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
@@ -175,7 +175,7 @@ defmodule Ch.Connection do
 
   defp handle_recv_declare([{:headers, _ref, headers} | responses], %{step: :headers} = acc) do
     with %{decode: true} <- acc,
-         "RowBinaryWithNamesAndTypes" <- Ch.HTTP.header(headers, "x-clickhouse-format") do
+         "RowBinaryWithNamesAndTypes" <- Ch.HTTP.get_header(headers, "x-clickhouse-format") do
       handle_recv_declare(responses, %{acc | headers: headers, step: :columns})
     else
       _ ->
@@ -304,7 +304,7 @@ defmodule Ch.Connection do
     {query_params, extra_headers, body} = params
 
     path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
+    headers = build_headers(conn, extra_headers, opts)
 
     with {:ok, conn, ref} <- send_request(conn, "POST", path, headers, :stream) do
       case HTTP.stream_request_body(conn, ref, body) do
@@ -376,7 +376,7 @@ defmodule Ch.Connection do
 
   defp request_query(conn, {query_params, extra_headers, body}, opts, timeout) do
     path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
+    headers = build_headers(conn, extra_headers, opts)
     request(conn, "POST", path, headers, body, timeout)
   end
 
@@ -436,8 +436,8 @@ defmodule Ch.Connection do
     Keyword.merge(default_settings, opts_settings)
   end
 
-  defp headers(conn, extra_headers, opts) do
-    Ch.HTTP.headers(extra_headers, [
+  defp build_headers(conn, extra_headers, opts) do
+    Ch.HTTP.build_headers(extra_headers, [
       {"x-clickhouse-user", get_opts_or_private(conn, opts, :username)},
       {"x-clickhouse-key", get_opts_or_private(conn, opts, :password)},
       {"x-clickhouse-database", get_opts_or_private(conn, opts, :database)},
@@ -459,7 +459,7 @@ defmodule Ch.Connection do
   @spec ensure_same_server(conn, Mint.Types.headers()) :: conn
   defp ensure_same_server(conn, headers) do
     expected_name = HTTP.get_private(conn, @server_display_name_key)
-    actual_name = Ch.HTTP.header(headers, "x-clickhouse-server-display-name")
+    actual_name = Ch.HTTP.get_header(headers, "x-clickhouse-server-display-name")
 
     cond do
       expected_name && actual_name ->
