@@ -1,14 +1,4 @@
 defmodule Ch.HTTP do
-  @moduledoc """
-  ClickHouse HTTP helpers that work without a pool.
-
-  Use `encode_request/3` and `decode_response/4` with any HTTP client.
-  Wrap an active Mint connection with `new/1`, then use `request/2` and
-  `stream/2` to decode rows as they arrive.
-  For a passive Mint HTTP/1 connection, `request/3` sends the encoded
-  request and returns the updated connection and complete HTTP response.
-  The caller owns the connection and decides when to close it.
-  """
   alias Ch.{Result, RowBinary}
   alias Mint.HTTP1
 
@@ -17,41 +7,10 @@ defmodule Ch.HTTP do
   @enforce_keys [:conn]
   defstruct [:conn, responses: %{}]
 
-  @typedoc """
-  A caller-owned client for an active Mint connection.
-
-  Use `client.conn` with `Mint.HTTP.is_connection_message/2`. The client
-  tracks each request in `responses`.
-  """
   @type t :: %__MODULE__{conn: Mint.HTTP.t(), responses: %{Mint.Types.request_ref() => term()}}
 
-  @typedoc """
-  Represents a deadline for an operation.
-
-  Either `:infinity` or `{:deadline, timestamp}` where `timestamp` is an absolute
-  time in milliseconds from `System.monotonic_time(:millisecond)`.
-  """
   @type deadline :: {:deadline, integer} | :infinity
 
-  @doc """
-  Converts a relative timeout (milliseconds) to a `t:deadline/0`.
-
-  ### Examples
-
-      iex> {:deadline, deadline} = Ch.HTTP.to_deadline(1_000)
-      iex> is_integer(deadline)
-      true
-
-      iex> (Ch.HTTP.to_deadline(1_000) |> Ch.HTTP.to_timeout()) in 0..1_000
-      true
-
-      iex> Ch.HTTP.to_deadline(:infinity)
-      :infinity
-
-      iex> Ch.HTTP.to_deadline({:deadline, 123})
-      {:deadline, 123}
-
-  """
   @spec to_deadline(timeout | deadline) :: deadline
   def to_deadline(:infinity = inf), do: inf
   def to_deadline({:deadline, _timestamp} = deadline), do: deadline
@@ -60,25 +19,6 @@ defmodule Ch.HTTP do
     {:deadline, System.monotonic_time(:millisecond) + timeout}
   end
 
-  @doc """
-  Returns the remaining milliseconds until a `t:deadline/0`.
-
-  ### Examples
-
-      iex> Ch.HTTP.to_timeout({:deadline, System.monotonic_time(:millisecond) + 1_000}) in 0..1_000
-      true
-
-      iex> {:deadline, deadline} = Ch.HTTP.to_timeout({:deadline, System.monotonic_time(:millisecond) + 1_000}) |> Ch.HTTP.to_deadline()
-      iex> is_integer(deadline)
-      true
-
-      iex> Ch.HTTP.to_timeout(:infinity)
-      :infinity
-
-      iex> Ch.HTTP.to_timeout(123)
-      123
-
-  """
   @spec to_timeout(timeout | deadline) :: timeout
   def to_timeout(:infinity = inf), do: inf
   def to_timeout(timeout) when is_integer(timeout), do: timeout
@@ -89,24 +29,6 @@ defmodule Ch.HTTP do
 
   @type params :: %{optional(String.t() | atom()) => term()}
 
-  @doc """
-  Builds the request path for a ClickHouse HTTP request.
-
-  ### Examples
-
-      iex> Ch.HTTP.path(%{})
-      "/"
-
-      iex> Ch.HTTP.path(%{"city" => "Prague"})
-      "/?param_city=Prague"
-
-      iex> Ch.HTTP.path(%{}, output_format_binary_write_json_as_string: true)
-      "/?output_format_binary_write_json_as_string=true"
-
-      iex> Ch.HTTP.path(%{"city" => "Prague"}, %{"query_id" => "550e8400"})
-      "/?param_city=Prague&query_id=550e8400"
-
-  """
   @spec path(params(), Enumerable.t()) :: String.t()
   def path(params, options \\ []) when is_map(params) do
     params = params |> encode_params() |> URI.encode_query()
@@ -235,20 +157,6 @@ defmodule Ch.HTTP do
           | {:headers, Mint.Types.headers()}
           | {:settings, Keyword.t() | map()}
 
-  @doc """
-  Builds the method, path, headers and body for a ClickHouse request.
-
-  Supply the complete body as iodata, including any encoded rows. Named
-  parameters and `:settings` go in the URL. By default the response format
-  is `RowBinaryWithNamesAndTypes`. Explicit `:headers` override `:database`,
-  `:username`, `:password` and `:format`. The result can contain credentials.
-
-      iex> {method, path, headers, body} = Ch.HTTP.encode_request("SELECT {n:UInt8}", %{"n" => 1})
-      iex> {method, path, body}
-      {"POST", "/?param_n=1", "SELECT {n:UInt8}"}
-      iex> {"x-clickhouse-format", "RowBinaryWithNamesAndTypes"} in headers
-      true
-  """
   @spec encode_request(iodata(), params(), [request_option()]) :: request()
   def encode_request(body, params \\ %{}, opts \\ [])
       when is_map(params) and (is_binary(body) or is_list(body)) do
@@ -272,17 +180,6 @@ defmodule Ch.HTTP do
     if List.keymember?(headers, key, 0), do: headers, else: [{key, value} | headers]
   end
 
-  @doc """
-  Decodes a complete ClickHouse HTTP response, including any trailers.
-
-  Self-describing RowBinary results are decoded by default. Pass `decode: false`
-  to keep the original response bytes in `result.data`. The decoder leaves
-  `result.command` unset. HTTP errors retain status and headers.
-
-      iex> {:ok, result} = Ch.HTTP.decode_response(200, [{"X-ClickHouse-Format", "CSV"}], "1\\n")
-      iex> result.data
-      "1\\n"
-  """
   @spec decode_response(Mint.Types.status(), Mint.Types.headers(), iodata(), decode: boolean()) ::
           {:ok, Ch.Result.t()} | {:error, Ch.Error.t()}
   def decode_response(status, headers, data, opts \\ []) do
@@ -355,51 +252,18 @@ defmodule Ch.HTTP do
       do: raise(ArgumentError, "Zstd decoding requires OTP 28 or later")
   end
 
-  @typedoc """
-  A Mint response event, decoded column metadata or a batch of complete rows.
-  """
   @type event ::
           Mint.Types.response()
           | {:columns, Mint.Types.request_ref(), [String.t()], [String.t()]}
           | {:rows, Mint.Types.request_ref(), [[term()]]}
 
-  @doc """
-  Wraps an active Mint connection in a client owned by the calling process.
-
-  For HTTP/1, keep Mint's default `stream_headers: false` so each response
-  arrives with a complete set of headers.
-
-  Keep the client returned by each call to `request/2` and `stream/2`.
-  It holds the latest connection and any unfinished headers and rows.
-  Call `close/1` when you are done.
-  """
   @spec new(Mint.HTTP.t()) :: t()
   def new(conn), do: %__MODULE__{conn: conn}
 
-  @doc """
-  Sends a complete request and returns the updated client and a request reference.
-
-  Pass socket messages to `stream/2` and match events by reference. Each
-  request has its own decoder. For raw bytes, use `request(client, request, decode: false)`.
-  """
   @spec request(t(), request()) ::
           {:ok, t(), Mint.Types.request_ref()} | {:error, t(), Mint.Types.error()}
   def request(%__MODULE__{} = client, request), do: request(client, request, [])
 
-  @doc """
-  Sends a request on a caller-owned connection.
-
-  With a client from `new/1` and keyword options, returns a reference as in
-  `request/2`. Set `decode: false` to receive raw data events for successful
-  responses. Keep the returned client even if the request fails.
-
-  With an idle, passive Mint HTTP/1 connection and a timeout or deadline,
-  waits for a complete HTTP response. Use `decode_response/4` to interpret
-  the result. The timeout bounds response reads. Set the send timeout when
-  connecting. Close the connection after a transport error or timeout.
-
-  Ch never retries a request.
-  """
   @spec request(t(), request(), decode: boolean()) ::
           {:ok, t(), Mint.Types.request_ref()} | {:error, t(), Mint.Types.error()}
   @spec request(HTTP1.t(), request(), timeout() | deadline()) ::
@@ -437,21 +301,6 @@ defmodule Ch.HTTP do
     end
   end
 
-  @doc """
-  Parses a socket message and returns events tagged with the request reference.
-
-  For a successful `RowBinaryWithNamesAndTypes` response, expect one
-  `{:columns, ref, names, types}` event and a `{:rows, ref, rows}` event
-  whenever complete rows are available. A single message may contain both
-  metadata and rows. Only incomplete data carries over to the next call.
-  Other formats and requests sent with `decode: false` emit raw `:data` events.
-
-  Keep the returned client even when no events were emitted. Mint status,
-  headers and trailers pass through. Each request ends with `{:done, ref}` or
-  `{:error, ref, exception}`. A later error can follow earlier rows. On a
-  transport failure, process any returned events before handling the failure.
-  Unrelated messages return `:unknown`.
-  """
   @spec stream(t(), term()) ::
           {:ok, t(), [event()]}
           | {:error, t(), Mint.Types.error(), [event()]}
@@ -477,9 +326,6 @@ defmodule Ch.HTTP do
     %__MODULE__{conn: conn, responses: responses}
   end
 
-  @doc """
-  Closes the Mint connection and releases all pending response decoders.
-  """
   @spec close(t()) :: {:ok, t()}
   def close(%__MODULE__{} = client) do
     {:ok, conn} = Mint.HTTP.close(client.conn)

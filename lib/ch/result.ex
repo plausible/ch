@@ -18,9 +18,6 @@ defmodule Ch.Result do
     * `:headers` - The HTTP response headers.
     * `:data` - The raw response as iodata, when available.
 
-  `Ch.HTTP.decode_response/4` leaves `:command` unset. For raw responses,
-  it puts the bytes in `:data` and leaves `:rows` unset.
-
   When Ch decodes a `RowBinaryWithNamesAndTypes` response, it copies the strings in
   `:columns` and `:types`. Some binary values in `:rows` can share the response
   buffer, so holding on to one value can keep the entire buffer alive. Use
@@ -33,6 +30,6 @@ defmodule Ch.Result do
           types: [String.t()] | nil,
           rows: [[term]] | iodata | nil,
           headers: Mint.Types.headers(),
-          data: iodata | nil
+          data: iodata
         }
 end
