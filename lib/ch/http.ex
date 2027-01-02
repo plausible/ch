@@ -4,11 +4,6 @@ defmodule Ch.HTTP do
 
   import Kernel, except: [to_timeout: 1]
 
-  @enforce_keys [:conn]
-  defstruct [:conn, responses: %{}]
-
-  @type t :: %__MODULE__{conn: Mint.HTTP.t(), responses: %{Mint.Types.request_ref() => term()}}
-
   @type deadline :: {:deadline, integer} | :infinity
 
   @spec to_deadline(timeout | deadline) :: deadline
@@ -227,37 +222,16 @@ defmodule Ch.HTTP do
       do: raise(ArgumentError, "Zstd decoding requires OTP 28 or later")
   end
 
-  @type event ::
-          Mint.Types.response()
-          | {:columns, Mint.Types.request_ref(), [String.t()], [String.t()]}
-          | {:rows, Mint.Types.request_ref(), [[term()]]}
+  @spec request(Mint.HTTP.t(), request()) ::
+          {:ok, Mint.HTTP.t(), Mint.Types.request_ref()}
+          | {:error, Mint.HTTP.t(), Mint.Types.error()}
+  def request(conn, {method, path, headers, body}) when is_binary(body) or is_list(body) do
+    Mint.HTTP.request(conn, method, path, headers, body)
+  end
 
-  @spec new(Mint.HTTP.t()) :: t()
-  def new(conn), do: %__MODULE__{conn: conn}
-
-  @spec request(t(), request()) ::
-          {:ok, t(), Mint.Types.request_ref()} | {:error, t(), Mint.Types.error()}
-  def request(%__MODULE__{} = client, request), do: request(client, request, [])
-
-  @spec request(t(), request(), decode: boolean()) ::
-          {:ok, t(), Mint.Types.request_ref()} | {:error, t(), Mint.Types.error()}
   @spec request(HTTP1.t(), request(), timeout() | deadline()) ::
           {:ok, HTTP1.t(), Mint.Types.status(), Mint.Types.headers(), iodata()}
           | {:error, HTTP1.t(), Mint.Types.error()}
-  def request(%__MODULE__{} = client, {method, path, headers, body}, opts)
-      when is_list(opts) and (is_binary(body) or is_list(body)) do
-    decode? = Keyword.get(opts, :decode, true)
-
-    case Mint.HTTP.request(client.conn, method, path, headers, body) do
-      {:ok, conn, ref} ->
-        responses = Map.put(client.responses, ref, {:waiting, decode?})
-        {:ok, %{client | conn: conn, responses: responses}, ref}
-
-      {:error, conn, reason} ->
-        {:error, after_error(conn, client.responses), reason}
-    end
-  end
-
   def request(conn, {method, path, headers, body}, timeout)
       when is_integer(timeout) or timeout == :infinity or is_tuple(timeout) do
     deadline = to_deadline(timeout)
@@ -274,42 +248,6 @@ defmodule Ch.HTTP do
           recv(conn, [], &recv_before_deadline(&1, deadline))
         end
     end
-  end
-
-  @spec stream(t(), term()) ::
-          {:ok, t(), [event()]}
-          | {:error, t(), Mint.Types.error(), [event()]}
-          | :unknown
-  def stream(%__MODULE__{} = client, message) do
-    case Mint.HTTP.stream(client.conn, message) do
-      {:ok, conn, events} ->
-        {events, responses} = Enum.flat_map_reduce(events, client.responses, &handle_event/2)
-        {:ok, %{client | conn: conn, responses: responses}, events}
-
-      {:error, conn, reason, events} ->
-        {events, responses} = Enum.flat_map_reduce(events, client.responses, &handle_event/2)
-        {:error, after_error(conn, responses), reason, events}
-
-      :unknown ->
-        :unknown
-    end
-  end
-
-  # A rejected request can leave other responses in flight.
-  defp after_error(conn, responses) do
-    responses = if Mint.HTTP.open?(conn, :read), do: responses, else: close_responses(responses)
-    %__MODULE__{conn: conn, responses: responses}
-  end
-
-  @spec close(t()) :: {:ok, t()}
-  def close(%__MODULE__{} = client) do
-    {:ok, conn} = Mint.HTTP.close(client.conn)
-    {:ok, %{client | conn: conn, responses: close_responses(client.responses)}}
-  end
-
-  defp close_responses(responses) do
-    Enum.each(responses, fn {_, state} -> close_decoder(state) end)
-    %{}
   end
 
   defp recv_before_deadline(conn, deadline) do
@@ -348,10 +286,54 @@ defmodule Ch.HTTP do
     end
   end
 
-  defp handle_event(event, responses) do
+  @type event ::
+          Mint.Types.response()
+          | {:columns, Mint.Types.request_ref(), [String.t()], [String.t()]}
+          | {:rows, Mint.Types.request_ref(), [[term()]]}
+
+  @opaque decoder ::
+            :headers
+            | :discard
+            | {:binary, term(), term()}
+            | {:error_body, Mint.Types.status(), Mint.Types.headers(), [binary()]}
+
+  @type decoders :: %{optional(Mint.Types.request_ref()) => :decode | :raw | decoder()}
+
+  @spec stream(Mint.HTTP.t(), term(), decoders()) ::
+          {:ok, Mint.HTTP.t(), [event()], decoders()}
+          | {:error, Mint.HTTP.t(), Mint.Types.error(), [event()], decoders()}
+          | :unknown
+  def stream(conn, message, decoders) do
+    case Mint.HTTP.stream(conn, message) do
+      {:ok, conn, events} ->
+        {events, decoders} = decode_stream(events, decoders)
+        {:ok, conn, events, decoders}
+
+      {:error, conn, reason, events} ->
+        {events, decoders} = decode_stream(events, decoders)
+        decoders = if Mint.HTTP.open?(conn, :read), do: decoders, else: close_decoders(decoders)
+        {:error, conn, reason, events, decoders}
+
+      :unknown ->
+        :unknown
+    end
+  end
+
+  @spec decode_stream([Mint.Types.response()], decoders()) :: {[event()], decoders()}
+  def decode_stream(events, decoders) do
+    Enum.flat_map_reduce(events, decoders, &handle_event/2)
+  end
+
+  @spec close_decoders(decoders()) :: %{}
+  def close_decoders(decoders) do
+    Enum.each(decoders, fn {_, state} -> close_decoder(state) end)
+    %{}
+  end
+
+  defp handle_event(event, decoders) do
     ref = elem(event, 1)
 
-    case responses do
+    case decoders do
       %{^ref => state} ->
         {events, next} = advance(state, event)
 
@@ -359,14 +341,13 @@ defmodule Ch.HTTP do
         if done? or next == :discard, do: close_decoder(state)
 
         if done? do
-          {events, Map.delete(responses, ref)}
+          {events, Map.delete(decoders, ref)}
         else
-          {events, Map.put(responses, ref, next)}
+          {events, Map.put(decoders, ref, next)}
         end
 
       _ ->
-        # Pass through Mint events for requests started outside Ch.HTTP.
-        {[event], responses}
+        {[event], decoders}
     end
   end
 
@@ -380,15 +361,17 @@ defmodule Ch.HTTP do
 
   defp decode_event(:discard, _event), do: {[], :discard}
 
-  defp decode_event({:waiting, decode?}, {:status, _, 200} = event) do
-    {[event], if(decode?, do: :headers, else: :done)}
-  end
+  defp decode_event(:decode, {:status, _, 200} = event), do: {[event], :headers}
+  defp decode_event(:raw, {:status, _, 200} = event), do: {[event], :done}
 
-  defp decode_event({:waiting, _}, {:status, _, status} = event) when status >= 200 do
+  defp decode_event(mode, {:status, _, status} = event)
+       when mode in [:decode, :raw] and status >= 200 do
     {[event], {:error_body, status, [], []}}
   end
 
   defp decode_event(:headers, {:headers, _, headers} = event) do
+    headers = normalize_headers(headers)
+
     if row_binary?(headers) do
       decoder = open_decoder(header(headers, "content-encoding"))
       {[event], {:binary, decoder, :empty}}
@@ -398,7 +381,7 @@ defmodule Ch.HTTP do
   end
 
   defp decode_event({:error_body, status, headers, chunks}, {:headers, _, trailers} = event) do
-    {[event], {:error_body, status, headers ++ trailers, chunks}}
+    {[event], {:error_body, status, headers ++ normalize_headers(trailers), chunks}}
   end
 
   defp decode_event({:error_body, status, headers, chunks}, {:data, _, data}) do

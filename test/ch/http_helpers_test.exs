@@ -48,21 +48,24 @@ defmodule Ch.HTTPHelpersTest do
     assert {:ok, _} = Mint.HTTP1.close(conn)
 
     {:ok, conn} = Mint.HTTP1.connect(:http, "localhost", 8123)
-    {:ok, client, ref} = HTTP.request(HTTP.new(conn), request)
-    assert {:error, ^ref, %Ch.Error{code: 62} = error} = List.last(collect(client))
+    {:ok, conn, ref} = HTTP.request(conn, request)
+
+    assert {:error, ^ref, %Ch.Error{code: 62} = error} =
+             List.last(collect(conn, %{ref => :raw}))
+
     assert Ch.Error.query_id(error) == id
   end
 
   test "streams rows as bytes arrive and keeps a second request raw" do
     {:ok, conn} = Mint.HTTP1.connect(:http, "localhost", 8123)
     request = HTTP.encode_request("SELECT number, [toString(number)] AS s FROM numbers(2)")
-    {:ok, client, ref} = HTTP.request(HTTP.new(conn), request)
-    assert :unknown = HTTP.stream(client, :unrelated)
+    {:ok, conn, ref} = HTTP.request(conn, request)
+    assert :unknown = HTTP.stream(conn, :unrelated, %{ref => :decode})
 
     # Let ClickHouse start responding before sending the next request.
     assert_receive {:tcp, _, _} = first, 5_000
-    {:ok, client, raw} = HTTP.request(client, HTTP.encode_request("SELECT 42"), decode: false)
-    events = collect(client, first)
+    {:ok, conn, raw} = HTTP.request(conn, HTTP.encode_request("SELECT 42"))
+    events = collect(conn, %{ref => :decode}, first)
 
     assert {:columns, ref, ["number", "s"], ["UInt64", "Array(String)"]} in events
     assert for({:rows, ^ref, rows} <- events, do: rows) == [[[0, ["0"]]], [[1, ["1"]]]]
@@ -85,8 +88,8 @@ defmodule Ch.HTTPHelpersTest do
           settings: [enable_http_compression: 1]
         )
 
-      {:ok, client, ref} = HTTP.request(HTTP.new(conn), request)
-      events = collect(client)
+      {:ok, conn, ref} = HTTP.request(conn, request)
+      events = collect(conn, %{ref => :decode})
       assert {:headers, ^ref, headers} = List.keyfind(events, :headers, 0)
       assert {"content-encoding", encoding} in headers
       assert {:rows, ref, [[value]]} in events
@@ -94,25 +97,29 @@ defmodule Ch.HTTPHelpersTest do
     end
   end
 
-  defp collect(client) do
+  defp collect(conn, decoders) do
     assert_receive {:tcp, _, _} = message, 5_000
-    collect(client, message)
+    collect(conn, decoders, message)
   end
 
   # Split the live response so the test doesn't depend on TCP packet boundaries.
-  defp collect(client, {:tcp, socket, data}) do
-    {events, client} =
-      Enum.flat_map_reduce(:binary.bin_to_list(data), client, fn byte, client ->
-        assert {:ok, client, events} = HTTP.stream(client, {:tcp, socket, <<byte>>})
-        {events, client}
+  defp collect(conn, decoders, {:tcp, socket, data}) do
+    bytes = :binary.bin_to_list(data)
+
+    {events, {conn, decoders}} =
+      Enum.flat_map_reduce(bytes, {conn, decoders}, fn byte, {conn, decoders} ->
+        assert {:ok, conn, events, decoders} =
+                 HTTP.stream(conn, {:tcp, socket, <<byte>>}, decoders)
+
+        {events, {conn, decoders}}
       end)
 
-    if Mint.HTTP.open_request_count(client.conn) == 0 do
-      assert client.responses == %{}
-      assert {:ok, _} = HTTP.close(client)
+    if Mint.HTTP.open_request_count(conn) == 0 do
+      assert decoders == %{}
+      assert {:ok, _} = Mint.HTTP.close(conn)
       events
     else
-      events ++ collect(client)
+      events ++ collect(conn, decoders)
     end
   end
 end
