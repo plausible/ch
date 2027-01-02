@@ -653,55 +653,47 @@ defmodule Ch.RowBinary do
   @doc false
   @spec decode_header(binary()) ::
           {:ok, names :: [String.t()], types :: [String.t()], rest :: binary} | :more
-  def decode_header(row_binary_with_names_and_types)
-
-  for {pattern, value} <- varints do
-    def decode_header(<<unquote(pattern), rest::bytes>>) do
-      decode_header_names(rest, unquote(value), unquote(value), _acc = [])
+  def decode_header(data) do
+    case decode_header_continue(data, nil) do
+      {:more, _, _} -> :more
+      complete -> complete
     end
   end
 
-  def decode_header(<<_bin::bytes>>) do
-    :more
-  end
-
-  defp decode_header_names(<<rest::bytes>>, 0, count, names) do
-    decode_header_types(rest, count, _acc = [], names)
+  @doc false
+  def decode_header_continue(data, {left, acc, phase}) do
+    decode_header_fields(data, left, acc, phase)
   end
 
   for {pattern, value} <- varints do
-    defp decode_header_names(
-           <<unquote(pattern), name::size(unquote(value))-bytes, rest::bytes>>,
-           left,
-           count,
-           acc
-         ) do
-      decode_header_names(rest, left - 1, count, [name | acc])
+    def decode_header_continue(<<unquote(pattern), rest::bytes>>, nil) do
+      count = unquote(value)
+      decode_header_fields(rest, count, [], {:names, count})
     end
   end
 
-  defp decode_header_names(<<_bin::bytes>>, _left, _count, _acc) do
-    :more
+  def decode_header_continue(<<bin::bytes>>, nil), do: {:more, bin, nil}
+
+  defp decode_header_fields(rest, 0, names, {:names, count}) do
+    decode_header_fields(rest, count, [], {:types, names})
   end
 
-  defp decode_header_types(<<rest::bytes>>, 0, types, names) do
+  defp decode_header_fields(rest, 0, types, {:types, names}) do
     {:ok, reverse_and_copy(names, []), reverse_and_copy(types, []), rest}
   end
 
   for {pattern, value} <- varints do
-    defp decode_header_types(
-           <<unquote(pattern), type::size(unquote(value))-bytes, rest::bytes>>,
-           count,
+    defp decode_header_fields(
+           <<unquote(pattern), field::size(unquote(value))-bytes, rest::bytes>>,
+           left,
            acc,
-           names
+           phase
          ) do
-      decode_header_types(rest, count - 1, [type | acc], names)
+      decode_header_fields(rest, left - 1, [field | acc], phase)
     end
   end
 
-  defp decode_header_types(<<_bin::bytes>>, _count, _acc, _names) do
-    :more
-  end
+  defp decode_header_fields(bin, left, acc, phase), do: {:more, bin, {left, acc, phase}}
 
   # Copy column metadata so it can outlive the response buffer.
   defp reverse_and_copy([field | fields], acc) do
@@ -784,7 +776,7 @@ defmodule Ch.RowBinary do
   end
 
   defp decode_rows!(data, types) do
-    {rows, remaining_data, state} = decode_rows(types, data, [], [], types)
+    {rows, remaining_data, state} = decode_rows_continue(data, types, nil)
 
     case state do
       nil ->
@@ -803,12 +795,23 @@ defmodule Ch.RowBinary do
   end
 
   @doc false
-  def decode_rows_continue(<<data::bytes>>, types, state) do
-    case state do
-      {:cont, types_rest, row} -> decode_rows(types_rest, data, row, [], types)
-      nil -> decode_rows(types, data, [], [], types)
-    end
+  def decode_rows_continue(data, types, {:cont, types_rest, row}) do
+    decode_rows(types_rest, data, row, [], types)
   end
+
+  def decode_rows_continue(data, types, nil) do
+    # Without a consuming column the decoder would repeat the same row forever.
+    if data != "" and Enum.all?(types, &zero_width?/1) do
+      raise ArgumentError, "RowBinary schema consumes no bytes"
+    end
+
+    decode_rows(types, data, [], [], types)
+  end
+
+  defp zero_width?(:nothing), do: true
+  defp zero_width?({:fixed_string, 0}), do: true
+  defp zero_width?({:tuple, types}), do: Enum.all?(types, &zero_width?/1)
+  defp zero_width?(_), do: false
 
   @doc false
   def decoding_types([type | types]) do

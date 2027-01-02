@@ -8,7 +8,6 @@ defmodule Ch.Connection do
   @user_agent "ch/" <> Mix.Project.config()[:version]
 
   @typep conn :: HTTP.t()
-  @typep deadline :: integer | :infinity
 
   @impl DBConnection
   @spec connect([Ch.start_option()]) :: {:ok, conn} | {:error, Error.t() | Mint.Types.error()}
@@ -118,7 +117,7 @@ defmodule Ch.Connection do
     {query_params, extra_headers, body} = params
 
     path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
+    headers = build_headers(conn, extra_headers, opts)
 
     with {:ok, conn} <- ensure_connected(conn),
          {:ok, conn, _ref} <- send_request(conn, "POST", path, headers, body),
@@ -157,7 +156,7 @@ defmodule Ch.Connection do
             recv_declare_continue(conn, acc)
 
           :error ->
-            with {:ok, conn, [status, headers | data]} <- recv_all(conn, :infinity, responses) do
+            with {:ok, conn, status, headers, data} <- recv_all(conn, :infinity, responses) do
               {:error, Error.new(status, headers, data), conn}
             end
         end
@@ -176,7 +175,7 @@ defmodule Ch.Connection do
 
   defp handle_recv_declare([{:headers, _ref, headers} | responses], %{step: :headers} = acc) do
     with %{decode: true} <- acc,
-         "RowBinaryWithNamesAndTypes" <- get_header(headers, "x-clickhouse-format") do
+         "RowBinaryWithNamesAndTypes" <- Ch.HTTP.get_header(headers, "x-clickhouse-format") do
       handle_recv_declare(responses, %{acc | headers: headers, step: :columns})
     else
       _ ->
@@ -305,7 +304,7 @@ defmodule Ch.Connection do
     {query_params, extra_headers, body} = params
 
     path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
+    headers = build_headers(conn, extra_headers, opts)
 
     with {:ok, conn, ref} <- send_request(conn, "POST", path, headers, :stream) do
       case HTTP.stream_request_body(conn, ref, body) do
@@ -377,7 +376,7 @@ defmodule Ch.Connection do
 
   defp request_query(conn, {query_params, extra_headers, body}, opts, timeout) do
     path = path(conn, query_params, opts)
-    headers = headers(conn, extra_headers, opts)
+    headers = build_headers(conn, extra_headers, opts)
     request(conn, "POST", path, headers, body, timeout)
   end
 
@@ -405,59 +404,26 @@ defmodule Ch.Connection do
           | {:error, Error.t(), conn}
           | {:disconnect, Mint.Types.error(), conn}
   defp receive_full_response(conn, timeout) do
-    deadline =
-      case timeout do
-        :infinity -> :infinity
-        timeout -> System.monotonic_time(:millisecond) + timeout
-      end
+    case recv_all(conn, timeout, []) do
+      {:ok, conn, 200, headers, data} ->
+        {:ok, ensure_same_server(conn, headers), [200, headers | data]}
 
-    with {:ok, conn, responses} <- recv_all(conn, deadline, []) do
-      case responses do
-        [200, headers | _rest] ->
-          conn = ensure_same_server(conn, headers)
-          {:ok, conn, responses}
+      {:ok, conn, status, headers, data} ->
+        {:error, Error.new(status, headers, data), conn}
 
-        [status, headers | data] ->
-          {:error, Error.new(status, headers, data), conn}
-      end
+      {:disconnect, _, _} = disconnect ->
+        disconnect
     end
   end
 
-  @spec recv_all(conn, deadline, [Mint.Types.response()]) ::
-          {:ok, conn, [response]} | {:disconnect, Mint.Types.error(), conn}
-  defp recv_all(conn, deadline, responses) do
-    recv_all(conn, deadline, responses, nil, [], [])
-  end
+  defp recv_all(conn, timeout, responses) do
+    deadline = Ch.HTTP.to_deadline(timeout)
 
-  defp recv_all(conn, deadline, [{:status, _ref, status} | rest], _status, _headers, _data) do
-    recv_all(conn, deadline, rest, status, [], [])
-  end
-
-  defp recv_all(conn, deadline, [{:headers, _ref, headers} | rest], status, acc_headers, data) do
-    recv_all(conn, deadline, rest, status, acc_headers ++ headers, data)
-  end
-
-  defp recv_all(conn, deadline, [{:data, _ref, chunk} | rest], status, headers, data) do
-    recv_all(conn, deadline, rest, status, headers, [chunk | data])
-  end
-
-  defp recv_all(conn, _deadline, [{:done, _ref}], status, headers, data) do
-    {:ok, conn, [status, headers | :lists.reverse(data)]}
-  end
-
-  defp recv_all(conn, deadline, [], status, headers, data) do
-    case HTTP.recv(conn, 0, remaining_timeout(deadline)) do
-      {:ok, conn, responses} ->
-        recv_all(conn, deadline, responses, status, headers, data)
-
-      {:error, conn, reason, _responses} ->
-        {:disconnect, reason, conn}
+    case Ch.HTTP.recv(conn, responses, &HTTP.recv(&1, 0, Ch.HTTP.to_timeout(deadline))) do
+      {:error, conn, reason} -> {:disconnect, reason, conn}
+      ok -> ok
     end
   end
-
-  @spec remaining_timeout(deadline) :: timeout
-  defp remaining_timeout(:infinity), do: :infinity
-  defp remaining_timeout(deadline), do: max(0, deadline - System.monotonic_time(:millisecond))
 
   defp maybe_put_private(conn, _k, nil), do: conn
   defp maybe_put_private(conn, k, v), do: HTTP.put_private(conn, k, v)
@@ -470,34 +436,17 @@ defmodule Ch.Connection do
     Keyword.merge(default_settings, opts_settings)
   end
 
-  defp headers(conn, extra_headers, opts) do
-    extra_headers
-    |> Enum.map(fn {name, value} -> {String.downcase(name), value} end)
-    |> maybe_put_new_header("x-clickhouse-user", get_opts_or_private(conn, opts, :username))
-    |> maybe_put_new_header("x-clickhouse-key", get_opts_or_private(conn, opts, :password))
-    |> maybe_put_new_header("x-clickhouse-database", get_opts_or_private(conn, opts, :database))
-    |> maybe_put_new_header("user-agent", @user_agent)
+  defp build_headers(conn, extra_headers, opts) do
+    Ch.HTTP.build_headers(extra_headers, [
+      {"x-clickhouse-user", get_opts_or_private(conn, opts, :username)},
+      {"x-clickhouse-key", get_opts_or_private(conn, opts, :password)},
+      {"x-clickhouse-database", get_opts_or_private(conn, opts, :database)},
+      {"user-agent", @user_agent}
+    ])
   end
 
   defp get_opts_or_private(conn, opts, key) do
     Keyword.get(opts, key) || HTTP.get_private(conn, key)
-  end
-
-  defp maybe_put_new_header(headers, _name, _no_value = nil), do: headers
-
-  defp maybe_put_new_header(headers, name, value) do
-    if List.keymember?(headers, name, 0) do
-      headers
-    else
-      [{name, value} | headers]
-    end
-  end
-
-  defp get_header(headers, key) do
-    case List.keyfind(headers, key, 0) do
-      {_, value} -> value
-      nil = not_found -> not_found
-    end
   end
 
   defp path(conn, query_params, opts) do
@@ -510,7 +459,7 @@ defmodule Ch.Connection do
   @spec ensure_same_server(conn, Mint.Types.headers()) :: conn
   defp ensure_same_server(conn, headers) do
     expected_name = HTTP.get_private(conn, @server_display_name_key)
-    actual_name = get_header(headers, "x-clickhouse-server-display-name")
+    actual_name = Ch.HTTP.get_header(headers, "x-clickhouse-server-display-name")
 
     cond do
       expected_name && actual_name ->

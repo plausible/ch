@@ -1,0 +1,483 @@
+defmodule Ch.HTTP do
+  alias Ch.{Result, RowBinary}
+  alias Mint.HTTP1
+
+  import Kernel, except: [to_timeout: 1]
+
+  @type deadline :: {:deadline, integer} | :infinity
+
+  @spec to_deadline(timeout | deadline) :: deadline
+  def to_deadline(:infinity), do: :infinity
+  def to_deadline({:deadline, _timestamp} = deadline), do: deadline
+
+  def to_deadline(timeout) when is_integer(timeout) do
+    {:deadline, System.monotonic_time(:millisecond) + timeout}
+  end
+
+  @spec to_timeout(timeout | deadline) :: timeout
+  def to_timeout(:infinity), do: :infinity
+  def to_timeout(timeout) when is_integer(timeout), do: timeout
+
+  def to_timeout({:deadline, timestamp}) do
+    max(0, timestamp - System.monotonic_time(:millisecond))
+  end
+
+  @type params :: %{optional(String.t() | atom()) => term()}
+
+  @spec path(params(), Enumerable.t()) :: String.t()
+  def path(params, options \\ []) when is_map(params) do
+    case URI.encode_query(Enum.concat(query_params(params), options)) do
+      "" -> "/"
+      query -> "/?" <> query
+    end
+  end
+
+  @doc false
+  def query_params(params) when is_map(params) do
+    Enum.map(params, fn {k, v} -> {"param_#{k}", encode_param(v)} end)
+  end
+
+  def query_params(params) when is_list(params) do
+    Enum.with_index(params, fn v, idx -> {"param_$#{idx}", encode_param(v)} end)
+  end
+
+  # ClickHouse uses TSV escaping for HTTP parameters, including tabs and newlines.
+  @doc false
+  def encode_param(n) when is_integer(n), do: Integer.to_string(n)
+  def encode_param(f) when is_float(f), do: Float.to_string(f)
+
+  def encode_param(b) when is_binary(b) do
+    b
+    |> String.replace("\\", "\\\\")
+    |> String.replace("\t", "\\\t")
+    |> String.replace("\n", "\\\n")
+  end
+
+  def encode_param(b) when is_boolean(b), do: Atom.to_string(b)
+  def encode_param(nil), do: "\\N"
+
+  def encode_param(%Decimal{coef: coef}) when coef in [:NaN, :inf] do
+    raise ArgumentError, "ClickHouse Decimal values must be finite"
+  end
+
+  def encode_param(%Decimal{} = d), do: Decimal.to_string(d, :scientific)
+  def encode_param(%Date{} = date), do: Date.to_iso8601(date)
+  def encode_param(%NaiveDateTime{} = naive), do: NaiveDateTime.to_iso8601(naive)
+  def encode_param(%Time{} = time), do: Time.to_iso8601(time)
+
+  def encode_param(%DateTime{microsecond: {_value, precision}} = dt) when precision > 0 do
+    # Padding needed for small values, as below: without it, 1000 to 9999 seconds since the epoch
+    # ("1600.000000") are read as a year and fail to parse.
+    unix = DateTime.to_unix(dt, Integer.pow(10, precision))
+
+    unsigned =
+      1
+      |> Decimal.new(abs(unix), -precision)
+      |> Decimal.to_string(:normal)
+      |> String.pad_leading(5 + 1 + precision, "0")
+
+    if unix < 0, do: "-" <> unsigned, else: unsigned
+  end
+
+  def encode_param(%DateTime{} = dt) do
+    # Padding needed for small values: https://github.com/ClickHouse/ClickHouse/issues/64708
+    dt = DateTime.to_unix(dt, :second)
+    unsigned = dt |> abs() |> Integer.to_string() |> String.pad_leading(5, "0")
+    if dt < 0, do: "-" <> unsigned, else: unsigned
+  end
+
+  def encode_param(tuple) when is_tuple(tuple) do
+    IO.iodata_to_binary([?(, encode_array_params(Tuple.to_list(tuple)), ?)])
+  end
+
+  def encode_param(a) when is_list(a) do
+    IO.iodata_to_binary([?[, encode_array_params(a), ?]])
+  end
+
+  def encode_param(m) when is_map(m) do
+    IO.iodata_to_binary([?{, Enum.map_intersperse(Map.to_list(m), ?,, &encode_map_param/1), ?}])
+  end
+
+  defp encode_array_params(values), do: Enum.map_intersperse(values, ?,, &encode_array_param/1)
+
+  defp encode_array_param(s) when is_binary(s) do
+    [?', s |> String.replace("'", "''") |> String.replace("\\", "\\\\"), ?']
+  end
+
+  defp encode_array_param(nil), do: "null"
+
+  defp encode_array_param(%s{} = param) when s in [Date, NaiveDateTime, DateTime] do
+    [?', encode_param(param), ?']
+  end
+
+  defp encode_array_param(v), do: encode_param(v)
+
+  defp encode_map_param({k, v}) do
+    [encode_array_param(k), ?:, encode_array_param(v)]
+  end
+
+  @user_agent "ch/" <> Mix.Project.config()[:version]
+
+  @type request :: {String.t(), String.t(), Mint.Types.headers(), iodata()}
+
+  @type request_option ::
+          {:database, String.t()}
+          | {:username, String.t()}
+          | {:password, String.t()}
+          | {:format, String.t()}
+          | {:headers, Mint.Types.headers()}
+          | {:settings, Keyword.t() | map()}
+
+  @spec encode_request(iodata(), params(), [request_option()]) :: request()
+  def encode_request(body, params \\ %{}, opts \\ [])
+      when is_map(params) and (is_binary(body) or is_list(body)) do
+    headers =
+      build_headers(Keyword.get(opts, :headers, []), [
+        {"user-agent", @user_agent},
+        {"x-clickhouse-format", opts[:format] || "RowBinaryWithNamesAndTypes"},
+        {"x-clickhouse-database", opts[:database]},
+        {"x-clickhouse-user", opts[:username]},
+        {"x-clickhouse-key", opts[:password]}
+      ])
+
+    {"POST", path(params, Keyword.get(opts, :settings, [])), headers, body}
+  end
+
+  @doc false
+  def build_headers(headers, defaults) do
+    Enum.reduce(defaults, normalize_headers(headers), fn
+      {_, nil}, acc -> acc
+      {key, _} = pair, acc -> if List.keymember?(acc, key, 0), do: acc, else: [pair | acc]
+    end)
+  end
+
+  defp normalize_headers(headers) do
+    Enum.map(headers, fn {name, value} -> {String.downcase(name, :ascii), value} end)
+  end
+
+  @spec decode_response(Mint.Types.status(), Mint.Types.headers(), iodata(), decode: boolean()) ::
+          {:ok, Ch.Result.t()} | {:error, Ch.Error.t()}
+  def decode_response(status, headers, data, opts \\ [])
+
+  def decode_response(200, headers, data, opts) do
+    headers = normalize_headers(headers)
+
+    with true <- Keyword.get(opts, :decode, true) and row_binary?(headers),
+         bytes when bytes != "" <- decompress(data, headers) do
+      [columns, types | rows] = RowBinary.decode_names_and_types_and_rows(bytes)
+
+      {:ok,
+       %Result{
+         headers: headers,
+         columns: columns,
+         types: types,
+         rows: rows,
+         num_rows: length(rows)
+       }}
+    else
+      _ -> {:ok, %Result{headers: headers, data: data, num_rows: written_rows(headers)}}
+    end
+  end
+
+  def decode_response(status, headers, data, _opts) do
+    {:error, response_error(status, normalize_headers(headers), data)}
+  end
+
+  defp row_binary?(headers),
+    do: get_header(headers, "x-clickhouse-format") == "RowBinaryWithNamesAndTypes"
+
+  defp response_error(status, headers, data) do
+    Ch.Error.new(status, headers, decompress(data, headers))
+  end
+
+  defp written_rows(headers) do
+    with summary when is_binary(summary) <- get_header(headers, "x-clickhouse-summary"),
+         {:ok, %{"written_rows" => count}} when is_binary(count) <- Jason.decode(summary),
+         {n, ""} when n > 0 <- Integer.parse(count) do
+      n
+    else
+      _ -> nil
+    end
+  end
+
+  @doc false
+  def get_header(headers, name), do: :proplists.get_value(name, headers, nil)
+
+  defp decompress(data, headers) do
+    encoding = get_header(headers, "content-encoding")
+
+    cond do
+      encoding in [nil, "identity"] -> IO.iodata_to_binary(data)
+      IO.iodata_length(data) == 0 -> ""
+      encoding == "gzip" -> :zlib.gunzip(data)
+      encoding == "zstd" -> decompress_zstd(data)
+      true -> raise ArgumentError, "unsupported content encoding: #{inspect(encoding)}"
+    end
+  end
+
+  if Code.ensure_loaded?(:zstd) do
+    defp decompress_zstd(data), do: IO.iodata_to_binary(:zstd.decompress(data))
+  else
+    defp decompress_zstd(_data),
+      do: raise(ArgumentError, "Zstd decoding requires OTP 28 or later")
+  end
+
+  @spec request(HTTP1.t(), request()) ::
+          {:ok, HTTP1.t(), Mint.Types.request_ref()} | {:error, HTTP1.t(), Mint.Types.error()}
+  def request(conn, {method, path, headers, body}) when is_binary(body) or is_list(body) do
+    if HTTP1.open_request_count(conn) != 0 and HTTP1.open?(conn) do
+      raise ArgumentError, "expected a Mint connection with no outstanding requests"
+    end
+
+    HTTP1.request(conn, method, path, headers, body)
+  end
+
+  @spec request(HTTP1.t(), request(), timeout() | deadline()) ::
+          {:ok, HTTP1.t(), Mint.Types.status(), Mint.Types.headers(), iodata()}
+          | {:error, HTTP1.t(), Mint.Types.error()}
+  def request(conn, request, timeout) do
+    deadline = to_deadline(timeout)
+
+    if to_timeout(deadline) == 0 do
+      {:error, conn, Mint.TransportError.exception(reason: :timeout)}
+    else
+      with {:ok, conn, _ref} <- request(conn, request) do
+        recv(conn, [], &recv_before_deadline(&1, deadline))
+      end
+    end
+  end
+
+  defp recv_before_deadline(conn, deadline) do
+    case to_timeout(deadline) do
+      0 -> {:error, conn, Mint.TransportError.exception(reason: :timeout), []}
+      timeout -> HTTP1.recv(conn, 0, timeout)
+    end
+  end
+
+  @doc false
+  def recv(conn, events, read), do: recv(conn, events, read, nil, [], [])
+
+  # A new status starts a new response after an informational response such as 100 Continue.
+  defp recv(conn, [{:status, _, status} | rest], read, _, _, _) do
+    recv(conn, rest, read, status, [], [])
+  end
+
+  defp recv(conn, [{:headers, _, more} | rest], read, status, headers, data) do
+    recv(conn, rest, read, status, headers ++ more, data)
+  end
+
+  defp recv(conn, [{:data, _, chunk} | rest], read, status, headers, data) do
+    recv(conn, rest, read, status, headers, [chunk | data])
+  end
+
+  defp recv(conn, [{:done, _}], _read, status, headers, data) do
+    {:ok, conn, status, headers, Enum.reverse(data)}
+  end
+
+  defp recv(conn, [{:error, _, error} | _], _read, _, _, _), do: {:error, conn, error}
+
+  defp recv(conn, [], read, status, headers, data) do
+    case read.(conn) do
+      {:ok, conn, events} -> recv(conn, events, read, status, headers, data)
+      {:error, conn, error, _} -> {:error, conn, error}
+    end
+  end
+
+  @type event ::
+          Mint.Types.response()
+          | {:columns, Mint.Types.request_ref(), [String.t()], [String.t()]}
+          | {:rows, Mint.Types.request_ref(), [[term()]]}
+
+  @opaque continuation ::
+            :headers
+            | :discard
+            | {:binary, term(), term()}
+            | {:error_body, Mint.Types.status(), Mint.Types.headers(), [binary()]}
+
+  @type decoder :: :decode | :raw | :done | continuation()
+
+  @spec stream(HTTP1.t(), term(), decoder()) ::
+          {:ok, HTTP1.t(), [event()], decoder()}
+          | {:error, HTTP1.t(), Mint.Types.error(), [event()], :done}
+          | :unknown
+  def stream(conn, message, decoder \\ :decode) do
+    case HTTP1.stream(conn, message) do
+      {:ok, conn, events} ->
+        {events, decoder} = decode_stream(events, decoder)
+        {:ok, conn, events, decoder}
+
+      {:error, conn, reason, events} ->
+        {events, decoder} = decode_stream(events, decoder)
+        close_decoder(decoder)
+        {:error, conn, reason, events, :done}
+
+      :unknown ->
+        :unknown
+    end
+  end
+
+  @spec decode_stream([Mint.Types.response()], decoder()) :: {[event()], decoder()}
+  def decode_stream(events, decoder \\ :decode) do
+    Enum.flat_map_reduce(events, decoder, &handle_event/2)
+  end
+
+  defp handle_event(event, decoder) do
+    {events, next} = advance(decoder, event)
+    next = if elem(event, 0) in [:done, :error], do: :done, else: next
+    if next in [:done, :discard], do: close_decoder(decoder)
+    {events, next}
+  end
+
+  defp advance(state, event) do
+    decode_event(state, event)
+  rescue
+    error ->
+      # Drain any remaining bytes without emitting a second terminal event.
+      {[{:error, elem(event, 1), error}], :discard}
+  end
+
+  defp decode_event(:discard, _event), do: {[], :discard}
+
+  defp decode_event(:decode, {:status, _, 200} = event), do: {[event], :headers}
+
+  defp decode_event(mode, {:status, _, status} = event)
+       when mode in [:decode, :raw] and status > 200 do
+    {[event], {:error_body, status, [], []}}
+  end
+
+  defp decode_event(:headers, {:headers, _, headers} = event) do
+    headers = normalize_headers(headers)
+
+    if row_binary?(headers) do
+      decoder = open_decoder(get_header(headers, "content-encoding"))
+      {[event], {:binary, decoder, :empty}}
+    else
+      {[event], :raw}
+    end
+  end
+
+  defp decode_event({:error_body, status, headers, chunks}, {:headers, _, trailers} = event) do
+    {[event], {:error_body, status, headers ++ normalize_headers(trailers), chunks}}
+  end
+
+  defp decode_event({:error_body, status, headers, chunks}, {:data, _, data}) do
+    {[], {:error_body, status, headers, [data | chunks]}}
+  end
+
+  defp decode_event({:error_body, status, headers, chunks}, {:done, ref}) do
+    error = response_error(status, headers, Enum.reverse(chunks))
+    {[{:error, ref, error}], :done}
+  end
+
+  defp decode_event({:binary, decoder, state}, {:data, ref, data}) do
+    bytes = decompress_chunk(decoder, data)
+    state = if state == :empty, do: {nil, "", nil}, else: state
+    {events, state} = decode_chunk(state, ref, bytes)
+    {events, {:binary, decoder, state}}
+  end
+
+  # A successful INSERT or DDL response can be empty even when the
+  # server includes format and content-encoding headers.
+  defp decode_event({:binary, _, :empty}, {:done, _} = done), do: {[done], :done}
+
+  defp decode_event({:binary, decoder, state}, {:done, ref} = done) do
+    bytes = finish_decoder(decoder)
+    {events, state} = decode_chunk(state, ref, bytes)
+
+    terminal =
+      case state do
+        {_, "", nil} ->
+          done
+
+        {nil, _, _} ->
+          {:error, ref, ArgumentError.exception("incomplete RowBinaryWithNamesAndTypes header")}
+
+        _ ->
+          {:error, ref, ArgumentError.exception("incomplete RowBinary row")}
+      end
+
+    {events ++ [terminal], :done}
+  end
+
+  defp decode_event(state, event), do: {[event], state}
+
+  defp decode_chunk(state, _, ""), do: {[], state}
+
+  # The schema is nil until the header supplies the column types.
+  defp decode_chunk({nil, buffer, continuation}, ref, data) do
+    case RowBinary.decode_header_continue(buffer <> data, continuation) do
+      {:more, rest, continuation} ->
+        {[], {nil, rest, continuation}}
+
+      {:ok, names, types, rest} ->
+        {events, state} = decode_chunk({RowBinary.decoding_types(types), "", nil}, ref, rest)
+        {[{:columns, ref, names, types} | events], state}
+    end
+  end
+
+  defp decode_chunk({types, buffer, continuation}, ref, data) do
+    {rows, rest, continuation} =
+      RowBinary.decode_rows_continue(buffer <> data, types, continuation)
+
+    events = if rows == [], do: [], else: [{:rows, ref, rows}]
+    {events, {types, rest, continuation}}
+  end
+
+  defp open_decoder(encoding) when encoding in [nil, "identity"], do: nil
+
+  defp open_decoder("gzip") do
+    z = :zlib.open()
+    :ok = :zlib.inflateInit(z, 31, :reset)
+    {:gzip, z}
+  end
+
+  if Code.ensure_loaded?(:zstd) do
+    defp open_decoder("zstd") do
+      {:ok, ctx} = :zstd.context(:decompress)
+      {:zstd, ctx}
+    end
+  else
+    defp open_decoder("zstd"), do: raise(ArgumentError, "Zstd decoding requires OTP 28 or later")
+  end
+
+  defp open_decoder(other),
+    do: raise(ArgumentError, "unsupported content encoding: #{inspect(other)}")
+
+  defp decompress_chunk(nil, chunk), do: chunk
+  defp decompress_chunk({:gzip, z}, chunk), do: IO.iodata_to_binary(:zlib.inflate(z, chunk))
+
+  if Code.ensure_loaded?(:zstd) do
+    defp decompress_chunk({:zstd, ctx}, chunk), do: IO.iodata_to_binary(inflate_zstd(ctx, chunk))
+
+    defp inflate_zstd(ctx, chunk) do
+      case :zstd.stream(ctx, chunk) do
+        {:continue, output} -> output
+        {:continue, rest, output} -> [output, inflate_zstd(ctx, rest)]
+      end
+    end
+  end
+
+  defp finish_decoder(nil), do: ""
+
+  defp finish_decoder({:gzip, z}) do
+    :ok = :zlib.inflateEnd(z)
+    ""
+  end
+
+  if Code.ensure_loaded?(:zstd) do
+    # OTP may accept a truncated frame. The row decoder must still check for incomplete rows.
+    defp finish_decoder({:zstd, ctx}) do
+      {:done, output} = :zstd.finish(ctx, "")
+      IO.iodata_to_binary(output)
+    end
+  end
+
+  @spec close_decoder(decoder()) :: :ok
+  def close_decoder({:binary, {:gzip, z}, _}), do: :zlib.close(z)
+
+  if Code.ensure_loaded?(:zstd) do
+    def close_decoder({:binary, {:zstd, ctx}, _}), do: :zstd.close(ctx)
+  end
+
+  def close_decoder(_), do: :ok
+end

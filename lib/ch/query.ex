@@ -100,6 +100,7 @@ end
 defimpl DBConnection.Query, for: Ch.Query do
   @dialyzer :no_improper_lists
   alias Ch.{Query, Result, RowBinary}
+  import Ch.HTTP, only: [encode_param: 1, query_params: 1]
 
   @spec parse(Query.t(), [Ch.query_option()]) :: Query.t()
   def parse(query, _opts), do: query
@@ -133,14 +134,14 @@ defimpl DBConnection.Query, for: Ch.Query do
         types = Keyword.fetch!(opts, :types)
         header = RowBinary.encode_names_and_types(names, types)
         data = RowBinary.encode_rows(params, types)
-        {_query_params = [], headers(opts), [statement, ?\n, header | data]}
+        {_query_params = [], build_headers(opts), [statement, ?\n, header | data]}
 
       types = Keyword.get(opts, :types) ->
         data = RowBinary.encode_rows(params, types)
-        {_query_params = [], headers(opts), [statement, ?\n | data]}
+        {_query_params = [], build_headers(opts), [statement, ?\n | data]}
 
       true ->
-        {query_params(params), headers(opts), statement}
+        {query_params(params), build_headers(opts), statement}
     end
   end
 
@@ -156,7 +157,8 @@ defimpl DBConnection.Query, for: Ch.Query do
     multipart = add_multipart_part(multipart, "query", statement, enc_boundary)
     multipart = [multipart | "--#{boundary}--\r\n"]
 
-    headers = headers(opts, [{"x-clickhouse-format", format}, {"content-type", content_type}])
+    headers =
+      build_headers(opts, [{"x-clickhouse-format", format}, {"content-type", content_type}])
 
     {_no_query_params = [], headers, multipart}
   end
@@ -165,7 +167,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     types = Keyword.get(opts, :types)
     default_format = if types, do: "RowBinary", else: "RowBinaryWithNamesAndTypes"
     format = Keyword.get(opts, :format) || default_format
-    {query_params(params), headers(opts, [{"x-clickhouse-format", format}]), statement}
+    {query_params(params), build_headers(opts, [{"x-clickhouse-format", format}]), statement}
   end
 
   defp multipart_params(params, boundary) when is_map(params) do
@@ -234,7 +236,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     [_status, headers | _data] = responses
 
     num_rows =
-      if summary = get_header(headers, "x-clickhouse-summary") do
+      if summary = Ch.HTTP.get_header(headers, "x-clickhouse-summary") do
         summary = Jason.decode!(summary)
 
         if written_rows = Map.get(summary, "written_rows") do
@@ -255,7 +257,7 @@ defimpl DBConnection.Query, for: Ch.Query do
     # TODO potentially fails on x-progress-headers
     [_status, headers | data] = responses
 
-    case get_header(headers, "x-clickhouse-format") do
+    case Ch.HTTP.get_header(headers, "x-clickhouse-format") do
       "RowBinary" ->
         types = Keyword.fetch!(opts, :types)
         rows = data |> IO.iodata_to_binary() |> RowBinary.decode_rows(types)
@@ -279,130 +281,9 @@ defimpl DBConnection.Query, for: Ch.Query do
     end
   end
 
-  defp get_header(headers, key) do
-    case List.keyfind(headers, key, 0) do
-      {_, value} -> value
-      nil = not_found -> not_found
-    end
-  end
-
-  defp query_params(params) when is_map(params) do
-    Enum.map(params, fn {k, v} -> {"param_#{k}", encode_param(v)} end)
-  end
-
-  defp query_params(params) when is_list(params) do
-    params
-    |> Enum.with_index()
-    |> Enum.map(fn {v, idx} -> {"param_$#{idx}", encode_param(v)} end)
-  end
-
-  defp encode_param(n) when is_integer(n), do: Integer.to_string(n)
-  defp encode_param(f) when is_float(f), do: Float.to_string(f)
-
-  # TODO possibly speed up
-  # For more info see
-  # https://clickhouse.com/docs/en/interfaces/http#tabs-in-url-parameters
-  # "escaped" format is the same as https://clickhouse.com/docs/en/interfaces/formats#tabseparated-data-formatting
-  defp encode_param(b) when is_binary(b) do
-    escape_param([{"\\", "\\\\"}, {"\t", "\\\t"}, {"\n", "\\\n"}], b)
-  end
-
-  defp encode_param(b) when is_boolean(b), do: Atom.to_string(b)
-  defp encode_param(nil), do: "\\N"
-  defp encode_param(%Decimal{} = d), do: decimal_to_string!(d)
-  defp encode_param(%Date{} = date), do: Date.to_iso8601(date)
-  defp encode_param(%NaiveDateTime{} = naive), do: NaiveDateTime.to_iso8601(naive)
-  defp encode_param(%Time{} = time), do: Time.to_iso8601(time)
-
-  defp encode_param(%DateTime{microsecond: {_value, precision}} = dt) when precision > 0 do
-    # Padding needed for small values, as below: without it, 1000 to 9999 seconds since the epoch
-    # ("1600.000000") are read as a year and fail to parse.
-    unix = DateTime.to_unix(dt, Integer.pow(10, precision))
-
-    unsigned =
-      1
-      |> Decimal.new(abs(unix), -precision)
-      |> Decimal.to_string(:normal)
-      |> String.pad_leading(5 + 1 + precision, "0")
-
-    if unix < 0, do: "-" <> unsigned, else: unsigned
-  end
-
-  defp encode_param(%DateTime{} = dt) do
-    # Padding needed for small values: https://github.com/ClickHouse/ClickHouse/issues/64708
-    dt = DateTime.to_unix(dt, :second)
-    unsigned = dt |> abs() |> Integer.to_string() |> String.pad_leading(5, "0")
-    if dt < 0, do: "-" <> unsigned, else: unsigned
-  end
-
-  defp encode_param(tuple) when is_tuple(tuple) do
-    IO.iodata_to_binary([?(, encode_array_params(Tuple.to_list(tuple)), ?)])
-  end
-
-  defp encode_param(a) when is_list(a) do
-    IO.iodata_to_binary([?[, encode_array_params(a), ?]])
-  end
-
-  defp encode_param(m) when is_map(m) do
-    IO.iodata_to_binary([?{, encode_map_params(Map.to_list(m)), ?}])
-  end
-
-  defp encode_array_params([last]), do: encode_array_param(last)
-
-  defp encode_array_params([s | rest]) do
-    [encode_array_param(s), ?, | encode_array_params(rest)]
-  end
-
-  defp encode_array_params([] = empty), do: empty
-
-  defp encode_map_params([last]), do: encode_map_param(last)
-
-  defp encode_map_params([kv | rest]) do
-    [encode_map_param(kv), ?, | encode_map_params(rest)]
-  end
-
-  defp encode_map_params([] = empty), do: empty
-
-  defp encode_array_param(s) when is_binary(s) do
-    [?', escape_param([{"'", "''"}, {"\\", "\\\\"}], s), ?']
-  end
-
-  defp encode_array_param(nil), do: "null"
-
-  defp encode_array_param(%s{} = param) when s in [Date, NaiveDateTime, DateTime] do
-    [?', encode_param(param), ?']
-  end
-
-  defp encode_array_param(v), do: encode_param(v)
-
-  defp encode_map_param({k, v}) do
-    [encode_array_param(k), ?:, encode_array_param(v)]
-  end
-
-  defp escape_param([{pattern, replacement} | escapes], param) do
-    param = String.replace(param, pattern, replacement)
-    escape_param(escapes, param)
-  end
-
-  defp escape_param([], param), do: param
-
-  @compile inline: [decimal_to_string!: 1]
-  defp decimal_to_string!(%Decimal{coef: coef}) when coef in [:NaN, :inf] do
-    raise ArgumentError, "ClickHouse Decimal values must be finite"
-  end
-
-  defp decimal_to_string!(d), do: Decimal.to_string(d, :scientific)
-
-  @spec headers(Keyword.t(), Mint.Types.headers()) :: Mint.Types.headers()
-  defp headers(opts, defaults \\ []) do
-    headers =
-      opts
-      |> Keyword.get(:headers, [])
-      |> Enum.map(fn {name, value} -> {String.downcase(name), value} end)
-
-    Enum.reduce(defaults, headers, fn {name, value}, headers ->
-      if List.keymember?(headers, name, 0), do: headers, else: [{name, value} | headers]
-    end)
+  @spec build_headers(Keyword.t(), Mint.Types.headers()) :: Mint.Types.headers()
+  defp build_headers(opts, defaults \\ []) do
+    Ch.HTTP.build_headers(Keyword.get(opts, :headers, []), defaults)
   end
 end
 
